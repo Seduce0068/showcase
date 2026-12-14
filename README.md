@@ -4,14 +4,17 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 
 ## 公開プロジェクト一覧
 
-### AI エージェント・設定・CI 基盤
+### AI エージェント・設定・ブリッジ・CI 基盤
 | リポジトリ | 概要 |
 | --- | --- |
 | [agents](https://github.com/Seduce0068/agents) | ハーネス非依存のエージェント設定・スキル・規約の正本 |
 | [policy-guard](https://github.com/Seduce0068/policy-guard) | Lean 4 + Rust による AI エージェント向けポリシーガード |
 | [workflows](https://github.com/Seduce0068/workflows) | 再利用可能な Rust CI / セキュリティゲート（GitHub Actions） |
 | [public-notes](https://github.com/Seduce0068/public-notes) | OKF 形式の技術設計ノート・ADR・LLM 評価レポート集 |
+| [pc-bridge-mcp-template](https://github.com/Seduce0068/pc-bridge-mcp-template) | Rust 製リモート PC / モバイル操作ブリッジ MCP サーバーテンプレート |
+| [agent-hub-template](https://github.com/Seduce0068/agent-hub-template) | マルチハーネス状態集計コレクター・アーキテクチャ可視化テンプレート |
 | [passkey-gateway-template](https://github.com/Seduce0068/passkey-gateway-template) | Cloudflare Tunnel + Pocket ID + oauth2-proxy + Caddy パスキーゲートウェイテンプレート |
+| [opencode-settings-template](https://github.com/Seduce0068/opencode-settings-template) | OpenCode グローバル設定・カスタムエージェント・コマンド・MCP ランチャーテンプレート |
 | [jarvis](https://github.com/Seduce0068/jarvis) | Rust サイドカーでポリシー・MCP ゲートウェイ・コンテキスト境界を管理する AI システム |
 
 ### Rust デスクトップ / Web アプリ（GPUI / Leptos）
