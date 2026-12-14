@@ -15,6 +15,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [agent-hub-template](https://github.com/Seduce0068/agent-hub-template) | マルチハーネス状態集計コレクター・アーキテクチャ可視化テンプレート |
 | [passkey-gateway-template](https://github.com/Seduce0068/passkey-gateway-template) | Cloudflare Tunnel + Pocket ID + oauth2-proxy + Caddy パスキーゲートウェイテンプレート |
 | [opencode-settings-template](https://github.com/Seduce0068/opencode-settings-template) | OpenCode グローバル設定・カスタムエージェント・コマンド・MCP ランチャーテンプレート |
+| [dsh-config](https://github.com/Seduce0068/dsh-config) | DSH の設定・環境エクスポート（サニタイズ済み、シークレットなし） |
 | [jarvis](https://github.com/Seduce0068/jarvis) | Rust サイドカーでポリシー・MCP ゲートウェイ・コンテキスト境界を管理する AI システム |
 
 ### Rust デスクトップ / Web アプリ（GPUI / Leptos）
