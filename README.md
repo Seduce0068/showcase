@@ -17,6 +17,8 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [opencode-settings-template](https://github.com/Seduce0068/opencode-settings-template) | OpenCode グローバル設定・カスタムエージェント・コマンド・MCP ランチャーテンプレート |
 | [dsh-config](https://github.com/Seduce0068/dsh-config) | DSH の設定・環境エクスポート（サニタイズ済み、シークレットなし） |
 | [jarvis](https://github.com/Seduce0068/jarvis) | Rust サイドカーでポリシー・MCP ゲートウェイ・コンテキスト境界を管理する AI システム |
+| [patch-gate](https://github.com/Seduce0068/patch-gate) | DSH の上流更新とローカルパッチの fail-closed 検証ゲート（Gate 0–4） |
+| [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定 |
 
 ### Rust デスクトップ / Web アプリ（GPUI / Leptos）
 | リポジトリ | 概要 |
@@ -27,6 +29,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [bitwarden-gpui-poc](https://github.com/Seduce0068/bitwarden-gpui-poc) | GPUI 製 Bitwarden / Vaultwarden クライアント PoC |
 | [openIllustration](https://github.com/Seduce0068/openIllustration) | Rust / Leptos / libSQL / IPFS によるイラスト・小説プラットフォーム試作 |
 | [cordis-rs](https://github.com/Seduce0068/cordis-rs) | Rust 製 Cordis 互換プラグインランタイム |
+| [dsh-gpui-client-poc](https://github.com/Seduce0068/dsh-gpui-client-poc) | GPUI ネイティブチャットクライアント PoC（cordis-rs への headless ブリッジ） |
 
 ### Linux システムユーティリティ
 | リポジトリ | 概要 |
@@ -34,6 +37,14 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [system-all-update](https://github.com/Seduce0068/system-all-update) | Ubuntu 系 / Termux 向けの依存ゼロ Rust システム一括更新ツール |
 | [linux-system-diagnostics](https://github.com/Seduce0068/linux-system-diagnostics) | Linux 向けシステム・ネットワーク診断ツール（Rust） |
 | [howdy-notifier](https://github.com/Seduce0068/howdy-notifier) | Howdy 顔認証の通知ユーティリティ（Rust） |
+| [KubuntuStrageCleanRustscript](https://github.com/Seduce0068/KubuntuStrageCleanRustscript) | 巨大・不要ディレクトリを特定する Rust 製ストレージスキャンツール |
+
+### 知識ベース・スクリプト・プロフィール
+| リポジトリ | 概要 |
+| --- | --- |
+| [knowledge](https://github.com/Seduce0068/knowledge) | 個人知識ベース（Rust ドキュメント等） |
+| [userscript](https://github.com/Seduce0068/userscript) | Violentmonkey 向けユーザースクリプト集と配布 URL 一覧 |
+| [Seduce0068](https://github.com/Seduce0068/Seduce0068) | GitHub プロフィールリポジトリ（個人開発の集約） |
 
 ## 職場・チームでの転用を検討される方へ（AI 抽出用プロンプト）
 
