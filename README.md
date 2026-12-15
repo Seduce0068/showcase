@@ -67,7 +67,8 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ツール本体をそのまま導入しなくても、職場で許可されている AI（Copilot / ChatGPT / Gemini 等）へ下のプロンプトを渡すと、設計思想・チェックリスト・運用ルールだけを抜き出せます。
 
 ```text
-以下の公開リポジトリ群（特に `README.md` および各リポジトリの存在する場合は `docs/`・`adr/`・`index.md`・`notes/`・`reports/` 等））を読み込
+以下の公開リポジトリ群（特に `README.md` 
+および各リポジトリの存在する場合は `docs/`・`adr/`・`index.md`・`notes/`・`reports/` 等））を読み込
 み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
 - https://github.com/Seduce0068/showcase
 - https://github.com/Seduce0068/agents-template
