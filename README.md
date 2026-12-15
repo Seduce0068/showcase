@@ -7,7 +7,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ### AI エージェント・設定・ブリッジ・CI 基盤
 | リポジトリ | 概要 |
 | --- | --- |
-| [agents-template](https://github.com/Seduce0068/agents-template) | ハーネス非依存のエージェント設定・スキル・規約テンプレート |
+| [agents-template](https://github.com/Seduce0068/agents-template) | 複数ハーネス共有のエージェント設定・スキル・規約テンプレート |
 | [policy-guard](https://github.com/Seduce0068/policy-guard) | Lean 4 + Rust による AI エージェント向けポリシーガード |
 | [workflows](https://github.com/Seduce0068/workflows) | 再利用可能な Rust CI / セキュリティゲート（GitHub Actions） |
 | [public-notes](https://github.com/Seduce0068/public-notes) | OKF 形式の技術設計ノート・ADR・LLM 評価レポート集 |
@@ -49,7 +49,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | --- | --- |
 | [knowledge](https://github.com/Seduce0068/knowledge) | 個人知識ベース（Rust ドキュメント等） |
 | [userscript](https://github.com/Seduce0068/userscript) | Violentmonkey 向けユーザースクリプト集と配布 URL 一覧 |
-| [Seduce0068](https://github.com/Seduce0068/Seduce0068) | GitHub プロフィールリポジトリ（個人開発の集約） |
+| [Seduce0068](https://github.com/Seduce0068/Seduce0068) | GitHub プロフィールリポジトリ（showcase への入口） |
 
 ## 職場・チームでの転用を検討される方へ（AI 抽出用プロンプト）
 
@@ -76,12 +76,12 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 
 ## セキュリティ・品質方針
 
-- 全公開リポジトリでシークレットスキャン（`betterleaks`）および CI ゲート（`workflows`）を運用しています。
+- Rust リポジトリでは CI ゲート（`workflows` の `rust-gates.yml` / `secret-gates.yml`）を、シークレットスキャン（`betterleaks`）は各公開リポジトリで運用しています。
 - 個人環境固有の設定・ドメイン・運用ログは公開リポジトリから分離しています。
 
 ## ライセンス
 
 [AGPL-3.0-or-later](./LICENSE)
 
-- **コード・設定テンプレートの複製・改変・再配布**：各リポジトリのライセンス（AGPL-3.0 等）に従います。
+- **コード・設定テンプレートの複製・改変・再配布**：各リポジトリのライセンス（AGPL-3.0-or-later 等）に従います。
 - **一般的な設計思想・運用ルール・チェックリストの参考**：コードや文面の直接流用を行わず、概念・手順を参考に独自の運用ルールや実装を作成する場合は、AGPL-3.0 のコピーレフト義務の対象外として自由に活用できます。
