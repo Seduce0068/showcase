@@ -16,20 +16,25 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [passkey-gateway-template](https://github.com/Seduce0068/passkey-gateway-template) | Cloudflare Tunnel + Pocket ID + oauth2-proxy + Caddy パスキーゲートウェイテンプレート |
 | [opencode-settings-template](https://github.com/Seduce0068/opencode-settings-template) | OpenCode グローバル設定・カスタムエージェント・コマンド・MCP ランチャーテンプレート |
 | [dsh-config](https://github.com/Seduce0068/dsh-config) | DSH の設定・環境エクスポート（サニタイズ済み、シークレットなし） |
+| [dsh-gitbash-win](https://github.com/Seduce0068/dsh-gitbash-win) | Windows 環境向け Git Bash 接続プラグイン（DSH 用） |
 | [jarvis-template](https://github.com/Seduce0068/jarvis-template) | OpenCode V2 + Rust サイドカーの個人AIシステムテンプレート |
 | [patch-gate](https://github.com/Seduce0068/patch-gate) | DSH の上流更新とローカルパッチの fail-closed 検証ゲート（Gate 0–4） |
 | [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定 |
 
-### Rust デスクトップ / Web アプリ（GPUI / Leptos）
+### Rust デスクトップ / ランタイム（継続開発）
 | リポジトリ | 概要 |
 | --- | --- |
 | [gpui-task-manager](https://github.com/Seduce0068/gpui-task-manager) | GPUI 製のクロスプラットフォーム・システムタスクマネージャー（native + wasm） |
 | [gpui-file-explorer](https://github.com/Seduce0068/gpui-file-explorer) | GPUI 製のクロスプラットフォーム・ファイルエクスプローラー |
 | [openrustbooks](https://github.com/Seduce0068/openrustbooks) | Rust 製電子書籍リーダー（開発中） |
-| [bitwarden-gpui-poc](https://github.com/Seduce0068/bitwarden-gpui-poc) | GPUI 製 Bitwarden / Vaultwarden クライアント PoC |
-| [openIllustration](https://github.com/Seduce0068/openIllustration) | Rust / Leptos / libSQL / IPFS によるイラスト・小説プラットフォーム試作 |
 | [cordis-rs](https://github.com/Seduce0068/cordis-rs) | Rust 製 Cordis 互換プラグインランタイム |
+
+### PoC・試作リポジトリ
+| リポジトリ | 概要 |
+| --- | --- |
+| [bitwarden-gpui-poc](https://github.com/Seduce0068/bitwarden-gpui-poc) | GPUI 製 Bitwarden / Vaultwarden クライアント PoC |
 | [dsh-gpui-client-poc](https://github.com/Seduce0068/dsh-gpui-client-poc) | GPUI ネイティブチャットクライアント PoC（cordis-rs への headless ブリッジ） |
+| [openIllustration](https://github.com/Seduce0068/openIllustration) | Rust / Leptos / libSQL / IPFS によるイラスト・小説プラットフォーム試作 |
 
 ### Linux システムユーティリティ
 | リポジトリ | 概要 |
@@ -51,14 +56,22 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ツール本体をそのまま導入しなくても、職場で許可されている AI（Copilot / ChatGPT / Gemini 等）へ下のプロンプトを渡すと、設計思想・チェックリスト・運用ルールだけを抜き出せます。
 
 ```text
-以下の公開リポジトリ群を読み込み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
+以下の公開リポジトリ群（特に `README.md` および各リポジトリの `design`・`adr/`・`index.md`・`notes/`・`reports/`）を読み込み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
+- https://github.com/Seduce0068/showcase
 - https://github.com/Seduce0068/agents-template
 - https://github.com/Seduce0068/public-notes
 - https://github.com/Seduce0068/workflows
 
-【抽出条件】
-1. 個人環境固有のツール導入を前提とせず、標準ツールと運用ルールで再現できる要素を優先すること
-2. すぐ真似できる仕組み上位3件、代替手段、導入時の注意点、自部署への最小適用ステップに分けて出力すること
+【抽出の条件】
+- 個人環境固有の設定（特定 OS、独自 CLI、ローカルツール本体）は除外すること
+- セキュリティ承認なしで今日から真似できる「運用ルール・ドキュメント構造・チェックリスト・設計判断」を優先すること
+- 推測とリポジトリ内の明示記述を分けて示すこと
+
+【出力形式】
+1. すぐ転用できる仕組み・ルール（上位 3 件）: 何を解決するか／どう真似するか
+2. 既存の職場ツールで代替できる要素: 社内チャット・ドキュメント・標準 AI だけで再現できる部分
+3. 導入時の注意点: 権限・セキュリティ・運用負荷の観点で気をつけるべき点
+4. 自部署への適用案: 次の業務課題に当てはめる場合の最小ステップ（課題：ここに自部署の課題を 1 行記入。未記入なら一般的な IT・事務部門を想定）
 ```
 
 ## セキュリティ・品質方針
@@ -69,3 +82,6 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ## ライセンス
 
 [AGPL-3.0-or-later](./LICENSE)
+
+- **コード・設定テンプレートの複製・改変・再配布**：各リポジトリのライセンス（AGPL-3.0 等）に従います。
+- **一般的な設計思想・運用ルール・チェックリストの参考**：コードや文面の直接流用を行わず、概念・手順を参考に独自の運用ルールや実装を作成する場合は、AGPL-3.0 のコピーレフト義務の対象外として自由に活用できます。
