@@ -7,7 +7,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ### AI エージェント・設定・ブリッジ・CI 基盤
 | リポジトリ | 概要 |
 | --- | --- |
-| [agents](https://github.com/Seduce0068/agents) | ハーネス非依存のエージェント設定・スキル・規約の正本 |
+| [agents-template](https://github.com/Seduce0068/agents-template) | ハーネス非依存のエージェント設定・スキル・規約テンプレート |
 | [policy-guard](https://github.com/Seduce0068/policy-guard) | Lean 4 + Rust による AI エージェント向けポリシーガード |
 | [workflows](https://github.com/Seduce0068/workflows) | 再利用可能な Rust CI / セキュリティゲート（GitHub Actions） |
 | [public-notes](https://github.com/Seduce0068/public-notes) | OKF 形式の技術設計ノート・ADR・LLM 評価レポート集 |
@@ -16,7 +16,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [passkey-gateway-template](https://github.com/Seduce0068/passkey-gateway-template) | Cloudflare Tunnel + Pocket ID + oauth2-proxy + Caddy パスキーゲートウェイテンプレート |
 | [opencode-settings-template](https://github.com/Seduce0068/opencode-settings-template) | OpenCode グローバル設定・カスタムエージェント・コマンド・MCP ランチャーテンプレート |
 | [dsh-config](https://github.com/Seduce0068/dsh-config) | DSH の設定・環境エクスポート（サニタイズ済み、シークレットなし） |
-| [jarvis](https://github.com/Seduce0068/jarvis) | Rust サイドカーでポリシー・MCP ゲートウェイ・コンテキスト境界を管理する AI システム |
+| [jarvis-template](https://github.com/Seduce0068/jarvis-template) | OpenCode V2 + Rust サイドカーの個人AIシステムテンプレート |
 | [patch-gate](https://github.com/Seduce0068/patch-gate) | DSH の上流更新とローカルパッチの fail-closed 検証ゲート（Gate 0–4） |
 | [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定 |
 
@@ -52,7 +52,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 
 ```text
 以下の公開リポジトリ群を読み込み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
-- https://github.com/Seduce0068/agents
+- https://github.com/Seduce0068/agents-template
 - https://github.com/Seduce0068/public-notes
 - https://github.com/Seduce0068/workflows
 
