@@ -5,6 +5,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ## 公開プロジェクト一覧
 
 ### AI エージェント・設定・ブリッジ・CI 基盤
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [agents-template](https://github.com/Seduce0068/agents-template) | ハーネス非依存のエージェント設定・スキル・規約テンプレート |
@@ -27,6 +28,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定 |
 
 ### Rust デスクトップ / ランタイム（継続開発）
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [gpui-task-manager](https://github.com/Seduce0068/gpui-task-manager) | GPUI 製のクロスプラットフォーム・システムタスクマネージャー（native + wasm） |
@@ -35,6 +37,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [cordis-rs](https://github.com/Seduce0068/cordis-rs) | Rust 製 Cordis 互換プラグインランタイム |
 
 ### PoC・試作リポジトリ
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [bitwarden-gpui-poc](https://github.com/Seduce0068/bitwarden-gpui-poc) | GPUI 製 Bitwarden / Vaultwarden クライアント PoC |
@@ -42,6 +45,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [openIllustration](https://github.com/Seduce0068/openIllustration) | Rust / Leptos / libSQL / IPFS によるイラスト・小説プラットフォーム試作 |
 
 ### Linux システムユーティリティ
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [system-all-update](https://github.com/Seduce0068/system-all-update) | Ubuntu 系 / Termux 向けの依存ゼロ Rust システム一括更新ツール |
@@ -50,6 +54,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [KubuntuStrageCleanRustscript](https://github.com/Seduce0068/KubuntuStrageCleanRustscript) | 巨大・不要ディレクトリを特定する Rust 製ストレージスキャンツール |
 
 ### 知識ベース・スクリプト・プロフィール
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [knowledge](https://github.com/Seduce0068/knowledge) | 個人知識ベース（Rust ドキュメント等） |
