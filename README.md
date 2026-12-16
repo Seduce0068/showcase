@@ -1,13 +1,20 @@
 # Seduce0068 Public Showcase
 
-Rust・Linux・AI エージェント開発に関する公開プロジェクトおよび設計知見の統合エントリーポイントです。外部共有・ポートフォリオ閲覧時は、このリポジトリから各公開プロジェクトへ辿れます。
+Rust・Linux・AI エージェント開発に関する公開プロジェクトおよび設計知見の統合エントリーポイントです。外部共有・ポートフォリオ閲覧時は、
+  このリポジトリから各公開プロジェクトへ辿れます。一覧は主要プロジェクトを中心に掲載しています。
 
 ## 公開プロジェクト一覧
 
 ### AI エージェント・設定・ブリッジ・CI 基盤
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [agents-template](https://github.com/Seduce0068/agents-template) | ハーネス非依存のエージェント設定・スキル・規約テンプレート |
+| [rag-poc](https://github.com/Seduce0068/rag-poc) | ローカル RAG（ragcore）の検証用リポジトリ |
+| [pocket-id-template](https://github.com/Seduce0068/pocket-id-template) | Pocket ID（パスキー認証 OIDC）の Docker Compose テンプレート |
+| [antigravity-config-template](https://github.com/Seduce0068/antigravity-config-template) | Antigravity 向け設定テンプレート |
+| [memory-mcp-template](https://github.com/Seduce0068/memory-mcp-template) | メモリ MCP サーバのテンプレート |
+| [muse-hub-template](https://github.com/Seduce0068/muse-hub-template) | Muse 向けハブ（ナレッジ／ツール）のテンプレート |
 | [policy-guard](https://github.com/Seduce0068/policy-guard) | Lean 4 + Rust による AI エージェント向けポリシーガード |
 | [workflows](https://github.com/Seduce0068/workflows) | 再利用可能な Rust CI / セキュリティゲート（GitHub Actions） |
 | [public-notes](https://github.com/Seduce0068/public-notes) | OKF 形式の技術設計ノート・ADR・LLM 評価レポート集 |
@@ -22,6 +29,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定 |
 
 ### Rust デスクトップ / ランタイム（継続開発）
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [gpui-task-manager](https://github.com/Seduce0068/gpui-task-manager) | GPUI 製のクロスプラットフォーム・システムタスクマネージャー（native + wasm） |
@@ -30,6 +38,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [cordis-rs](https://github.com/Seduce0068/cordis-rs) | Rust 製 Cordis 互換プラグインランタイム |
 
 ### PoC・試作リポジトリ
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [bitwarden-gpui-poc](https://github.com/Seduce0068/bitwarden-gpui-poc) | GPUI 製 Bitwarden / Vaultwarden クライアント PoC |
@@ -37,6 +46,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [openIllustration](https://github.com/Seduce0068/openIllustration) | Rust / Leptos / libSQL / IPFS によるイラスト・小説プラットフォーム試作 |
 
 ### Linux システムユーティリティ
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [system-all-update](https://github.com/Seduce0068/system-all-update) | Ubuntu 系 / Termux 向けの依存ゼロ Rust システム一括更新ツール |
@@ -45,6 +55,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [KubuntuStrageCleanRustscript](https://github.com/Seduce0068/KubuntuStrageCleanRustscript) | 巨大・不要ディレクトリを特定する Rust 製ストレージスキャンツール |
 
 ### 知識ベース・スクリプト・プロフィール
+
 | リポジトリ | 概要 |
 | --- | --- |
 | [knowledge](https://github.com/Seduce0068/knowledge) | 個人知識ベース（Rust ドキュメント等） |
@@ -56,7 +67,9 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ツール本体をそのまま導入しなくても、職場で許可されている AI（Copilot / ChatGPT / Gemini 等）へ下のプロンプトを渡すと、設計思想・チェックリスト・運用ルールだけを抜き出せます。
 
 ```text
-以下の公開リポジトリ群（特に `README.md` および各リポジトリの `design`・`adr/`・`index.md`・`notes/`・`reports/`）を読み込み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
+以下の公開リポジトリ群（特に `README.md` 
+および各リポジトリの存在する場合は `docs/`・`adr/`・`index.md`・`notes/`・`reports/` 等））を読み込
+み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
 - https://github.com/Seduce0068/showcase
 - https://github.com/Seduce0068/agents-template
 - https://github.com/Seduce0068/public-notes
@@ -76,12 +89,13 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 
 ## セキュリティ・品質方針
 
-- 全公開リポジトリでシークレットスキャン（`betterleaks`）および CI ゲート（`workflows`）を運用しています。
+- 共通ワークフロー（`rust-gates.yml` / `secret-gates.yml`）を提供し、各公開リポジトリで採用しています（採用状況はリポジトリごとに異なります）。
 - 個人環境固有の設定・ドメイン・運用ログは公開リポジトリから分離しています。
 
 ## ライセンス
 
 [AGPL-3.0-or-later](./LICENSE)
 
-- **コード・設定テンプレートの複製・改変・再配布**：各リポジトリのライセンス（AGPL-3.0 等）に従います。
-- **一般的な設計思想・運用ルール・チェックリストの参考**：コードや文面の直接流用を行わず、概念・手順を参考に独自の運用ルールや実装を作成する場合は、AGPL-3.0 のコピーレフト義務の対象外として自由に活用できます。
+- **コード・設定テンプレートの複製・改変・再配布**：各リポジトリのライセンス（AGPL-3.0-or-later）に従います。
+- **一般的な設計思想・運用ルール・チェックリストの参考**：コードや文面の直接流用を行わず、概念・手順を参考に独自の運用ルールや実装を作成する場合は、一般にアイデアや手順は著作権の保護対象外とされますが、
+  個別の利用可否は法的助言ではないため、必要に応じて専門家に確認してください。
