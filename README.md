@@ -25,6 +25,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [dsh-config](https://github.com/Seduce0068/dsh-config) | DSH の設定・環境エクスポート（サニタイズ済み、シークレットなし） |
 | [dsh-gitbash-win](https://github.com/Seduce0068/dsh-gitbash-win) | Windows 環境向け Git Bash 接続プラグイン（DSH 用） |
 | [jarvis-template](https://github.com/Seduce0068/jarvis-template) | OpenCode V2 + Rust サイドカーの個人AIシステムテンプレート |
+| [linux-auto-update-template](https://github.com/Seduce0068/linux-auto-update-template) | Ubuntu/Kubuntu 向けユーザー／システム自動更新（Rust）・APT・systemd・fast-forward Git 同期テンプレート |
 | [patch-gate](https://github.com/Seduce0068/patch-gate) | DSH の上流更新とローカルパッチの fail-closed 検証ゲート（Gate 0–4） |
 | [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定 |
 
