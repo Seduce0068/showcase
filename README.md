@@ -1,7 +1,6 @@
 # Seduce0068 Public Showcase
 
-Rust・Linux・AI エージェント開発に関する公開プロジェクトおよび設計知見の統合エントリーポイントです。外部共有・ポートフォリオ閲覧時は、
-  このリポジトリから各公開プロジェクトへ辿れます。一覧は主要プロジェクトを中心に掲載しています。
+Rust・Linux・AI エージェント開発に関する公開プロジェクトおよび設計知見の統合エントリーポイントです。外部共有・ポートフォリオ閲覧時は、このリポジトリから各公開プロジェクトへ辿れます。一覧はフォークリポジトリを除く主要公開プロジェクトを中心に掲載しています。
 
 ## 公開プロジェクト一覧
 
@@ -10,7 +9,6 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | リポジトリ | 概要 |
 | --- | --- |
 | [agents-template](https://github.com/Seduce0068/agents-template) | ハーネス非依存のエージェント設定・スキル・規約テンプレート |
-| [rag-poc](https://github.com/Seduce0068/rag-poc) | ローカル RAG（ragcore）の検証用リポジトリ |
 | [pocket-id-template](https://github.com/Seduce0068/pocket-id-template) | Pocket ID（パスキー認証 OIDC）の Docker Compose テンプレート |
 | [antigravity-config-template](https://github.com/Seduce0068/antigravity-config-template) | Antigravity 向け設定テンプレート |
 | [memory-mcp-template](https://github.com/Seduce0068/memory-mcp-template) | メモリ MCP サーバのテンプレート |
@@ -25,9 +23,8 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [dsh-config](https://github.com/Seduce0068/dsh-config) | DSH の設定・環境エクスポート（サニタイズ済み、シークレットなし） |
 | [dsh-gitbash-win](https://github.com/Seduce0068/dsh-gitbash-win) | Windows 環境向け Git Bash 接続プラグイン（DSH 用） |
 | [jarvis-template](https://github.com/Seduce0068/jarvis-template) | OpenCode V2 + Rust サイドカーの個人AIシステムテンプレート |
-| [linux-auto-update-template](https://github.com/Seduce0068/linux-auto-update-template) | Ubuntu/Kubuntu 向けユーザー／システム自動更新（Rust）・APT・systemd・fast-forward Git 同期テンプレート |
 | [patch-gate](https://github.com/Seduce0068/patch-gate) | DSH の上流更新とローカルパッチの fail-closed 検証ゲート（Gate 0–4） |
-| [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定 |
+| [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定テンプレート（過去検証・保管用、現行のマルチハーネス設定は `agents-template` を参照） |
 
 ### Rust デスクトップ / ランタイム（継続開発）
 
@@ -45,12 +42,14 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [bitwarden-gpui-poc](https://github.com/Seduce0068/bitwarden-gpui-poc) | GPUI 製 Bitwarden / Vaultwarden クライアント PoC |
 | [dsh-gpui-client-poc](https://github.com/Seduce0068/dsh-gpui-client-poc) | GPUI ネイティブチャットクライアント PoC（cordis-rs への headless ブリッジ） |
 | [openIllustration](https://github.com/Seduce0068/openIllustration) | Rust / Leptos / libSQL / IPFS によるイラスト・小説プラットフォーム試作 |
+| [rag-poc](https://github.com/Seduce0068/rag-poc) | ローカル RAG（ragcore）の検証用リポジトリ |
 
 ### Linux システムユーティリティ
 
 | リポジトリ | 概要 |
 | --- | --- |
 | [system-all-update](https://github.com/Seduce0068/system-all-update) | Ubuntu 系 / Termux 向けの依存ゼロ Rust システム一括更新ツール |
+| [linux-auto-update-template](https://github.com/Seduce0068/linux-auto-update-template) | Ubuntu/Kubuntu 向けユーザー／システム自動更新（Rust）・APT・systemd・fast-forward Git 同期テンプレート |
 | [linux-system-diagnostics](https://github.com/Seduce0068/linux-system-diagnostics) | Linux 向けシステム・ネットワーク診断ツール（Rust） |
 | [howdy-notifier](https://github.com/Seduce0068/howdy-notifier) | Howdy 顔認証の通知ユーティリティ（Rust） |
 | [KubuntuStrageCleanRustscript](https://github.com/Seduce0068/KubuntuStrageCleanRustscript) | 巨大・不要ディレクトリを特定する Rust 製ストレージスキャンツール |
@@ -68,9 +67,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 ツール本体をそのまま導入しなくても、職場で許可されている AI（Copilot / ChatGPT / Gemini 等）へ下のプロンプトを渡すと、設計思想・チェックリスト・運用ルールだけを抜き出せます。
 
 ```text
-以下の公開リポジトリ群（特に `README.md` 
-および各リポジトリの存在する場合は `docs/`・`adr/`・`index.md`・`notes/`・`reports/` 等））を読み込
-み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
+以下の公開リポジトリ群（特に `README.md` および各リポジトリに存在する `docs/`・`adr/`・`index.md`・`notes/`・`reports/` 等）を読み込み、一般の職場環境でも転用できる知見だけを日本語で抽出してください。
 - https://github.com/Seduce0068/showcase
 - https://github.com/Seduce0068/agents-template
 - https://github.com/Seduce0068/public-notes
@@ -98,5 +95,4 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 [AGPL-3.0-or-later](./LICENSE)
 
 - **コード・設定テンプレートの複製・改変・再配布**：各リポジトリのライセンス（AGPL-3.0-or-later）に従います。
-- **一般的な設計思想・運用ルール・チェックリストの参考**：コードや文面の直接流用を行わず、概念・手順を参考に独自の運用ルールや実装を作成する場合は、一般にアイデアや手順は著作権の保護対象外とされますが、
-  個別の利用可否は法的助言ではないため、必要に応じて専門家に確認してください。
+- **一般的な設計思想・運用ルール・チェックリストの参考**：コードや文面の直接流用を行わず、概念・手順を参考に独自の運用ルールや実装を作成する場合は、一般にアイデアや手順は著作権の保護対象外とされますが、個別の利用可否は法的助言ではないため、必要に応じて専門家に確認してください。
