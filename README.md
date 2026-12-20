@@ -14,7 +14,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [memory-mcp-template](https://github.com/Seduce0068/memory-mcp-template) | メモリ MCP サーバのテンプレート |
 | [muse-hub-template](https://github.com/Seduce0068/muse-hub-template) | Muse 向けハブ（ナレッジ／ツール）のテンプレート |
 | [policy-guard](https://github.com/Seduce0068/policy-guard) | Lean 4 + Rust による AI エージェント向けポリシーガード |
-| [workflows](https://github.com/Seduce0068/workflows) | 再利用可能な Rust CI / セキュリティゲート（GitHub Actions） |
+| [workflows](https://github.com/Seduce0068/workflows) | 再利用可能な共通 GitHub Actions（`rust-gates` / `secret-gates` / `security-gates` / `pr-harness-guard` / `lint-gates`） |
 | [public-notes](https://github.com/Seduce0068/public-notes) | OKF 形式の技術設計ノート・ADR・LLM 評価レポート集 |
 | [pc-bridge-mcp-template](https://github.com/Seduce0068/pc-bridge-mcp-template) | Rust 製リモート PC / モバイル操作ブリッジ MCP サーバーテンプレート |
 | [agent-hub-template](https://github.com/Seduce0068/agent-hub-template) | マルチハーネス状態集計コレクター・アーキテクチャ可視化テンプレート |
@@ -23,7 +23,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [dsh-config](https://github.com/Seduce0068/dsh-config) | DSH の設定・環境エクスポート（サニタイズ済み、シークレットなし） |
 | [dsh-gitbash-win](https://github.com/Seduce0068/dsh-gitbash-win) | Windows 環境向け Git Bash 接続プラグイン（DSH 用） |
 | [jarvis-template](https://github.com/Seduce0068/jarvis-template) | OpenCode V2 + Rust サイドカーの個人AIシステムテンプレート |
-| [patch-gate](https://github.com/Seduce0068/patch-gate) | DSH の上流更新とローカルパッチの fail-closed 検証ゲート（Gate 0–4） |
+| [patch-gate](https://github.com/Seduce0068/patch-gate) | 依存ゼロ Rust 製の上流パッチ fail-closed 検証（Gate 0–4）＆ Atomic 昇格 CLI |
 | [openclaw-workspace](https://github.com/Seduce0068/openclaw-workspace) | OpenClaw エージェントのワークスペース設定テンプレート（過去検証・保管用、現行のマルチハーネス設定は `agents-template` を参照） |
 
 ### Rust デスクトップ / ランタイム（継続開発）
@@ -87,7 +87,7 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 
 ## セキュリティ・品質方針
 
-- 共通ワークフロー（`rust-gates.yml` / `secret-gates.yml` / `security-gates.yml`）を提供しています（採用状況はリポジトリごとに異なります）。
+- 共通ワークフロー（`rust-gates.yml` / `secret-gates.yml` / `security-gates.yml` / `pr-harness-guard.yml` / `lint-gates.yml`）を提供しています（採用状況はリポジトリごとに異なります）。
 - 個人環境固有の設定・ドメイン・運用ログは公開リポジトリから分離しています。
 
 ## ライセンス
