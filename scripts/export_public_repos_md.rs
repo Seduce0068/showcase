@@ -326,10 +326,15 @@ impl<'a> JsonParser<'a> {
                             }
                             self.pos += 2;
                             let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(format!("invalid low surrogate: {low:#06x}"));
+                            }
                             let cp = 0x10000
                                 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
                             let ch = char::from_u32(cp).ok_or("invalid surrogate pair")?;
                             out.push(ch);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(format!("unexpected lone low surrogate: {code:#06x}"));
                         } else {
                             let ch = char::from_u32(code as u32).ok_or("invalid unicode escape")?;
                             out.push(ch);
@@ -493,7 +498,7 @@ fn fetch_public_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
         page += 1;
     }
 
-    repos.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    repos.sort_by_key(|a| a.name.to_lowercase());
     Ok(repos)
 }
 
@@ -835,14 +840,14 @@ impl Sha256 {
         }
 
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for i in 0..64 {
+        for (&k, &word) in Self::K.iter().zip(w.iter()) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let temp1 = h
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(Self::K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(k)
+                .wrapping_add(word);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -988,6 +993,56 @@ fn compress_output(md_path: &Path, mode: CompressMode) -> Result<Option<PathBuf>
 // Main pipeline
 // ---------------------------------------------------------------------------
 
+fn collect_repo_archive(repo: &RepoInfo, repo_dir: &Path, exclude_locks: bool) -> RepoArchive {
+    let mut files = Vec::new();
+    let mut skipped = 0usize;
+    let mut total_bytes = 0usize;
+    match collect_repo_files(
+        repo_dir,
+        repo_dir,
+        exclude_locks,
+        &mut files,
+        &mut skipped,
+        &mut total_bytes,
+    ) {
+        Ok(()) => RepoArchive {
+            info: repo.clone(),
+            status: Ok(()),
+            files,
+            skipped,
+            total_bytes,
+        },
+        Err(e) => {
+            let err = e.to_string();
+            eprintln!("  [FAILED] {}: {}", repo.name, err);
+            RepoArchive {
+                info: repo.clone(),
+                status: Err(err),
+                files: Vec::new(),
+                skipped: 0,
+                total_bytes: 0,
+            }
+        }
+    }
+}
+
+fn check_archive_complete(archives: &[RepoArchive]) -> Result<(), String> {
+    let failed: Vec<&str> = archives
+        .iter()
+        .filter(|a| a.status.is_err())
+        .map(|a| a.info.name.as_str())
+        .collect();
+    if !failed.is_empty() {
+        return Err(format!(
+            "{} of {} repositories failed to sync/export ({}); aborting to prevent publishing an incomplete archive",
+            failed.len(),
+            archives.len(),
+            failed.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("Error: {e}");
@@ -1028,27 +1083,7 @@ fn run() -> Result<(), String> {
                 }
                 let repo = &repos[idx];
                 let archive = match sync_repo(repo, &cfg.cache_dir, &cfg.user_agent) {
-                    Ok(repo_dir) => {
-                        let mut files = Vec::new();
-                        let mut skipped = 0usize;
-                        let mut total_bytes = 0usize;
-                        let res = collect_repo_files(
-                            &repo_dir,
-                            &repo_dir,
-                            cfg.exclude_locks,
-                            &mut files,
-                            &mut skipped,
-                            &mut total_bytes,
-                        )
-                        .map_err(|e| e.to_string());
-                        RepoArchive {
-                            info: repo.clone(),
-                            status: res,
-                            files,
-                            skipped,
-                            total_bytes,
-                        }
-                    }
+                    Ok(repo_dir) => collect_repo_archive(repo, &repo_dir, cfg.exclude_locks),
                     Err(err) => {
                         eprintln!("  [FAILED] {}: {}", repo.name, err);
                         RepoArchive {
@@ -1069,6 +1104,7 @@ fn run() -> Result<(), String> {
     archives.sort_by_key(|(idx, _)| *idx);
     let archives: Vec<RepoArchive> = archives.into_iter().map(|(_, a)| a).collect();
 
+    check_archive_complete(&archives)?;
     let failed_count = archives.iter().filter(|a| a.status.is_err()).count();
     let total_files: usize = archives.iter().map(|a| a.files.len()).sum();
     let total_skipped: usize = archives.iter().map(|a| a.skipped).sum();
@@ -1194,4 +1230,93 @@ fn run() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_repo(name: &str) -> RepoInfo {
+        RepoInfo {
+            name: name.to_string(),
+            clone_url: format!("https://github.com/example/{name}.git"),
+            html_url: format!("https://github.com/example/{name}"),
+            default_branch: "main".to_string(),
+            description: String::new(),
+            fork: false,
+        }
+    }
+
+    #[test]
+    fn json_valid_surrogate_pair() {
+        let mut p = JsonParser::new(r#""\uD83D\uDE00""#);
+        match p.parse_value() {
+            Ok(Json::Str(s)) => assert_eq!(s, "😀"),
+            other => panic!("expected Ok(Json::Str), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn json_rejects_invalid_low_surrogate() {
+        let mut p = JsonParser::new(r#""\uD83D\u0041""#);
+        assert!(p.parse_value().is_err());
+    }
+
+    #[test]
+    fn json_rejects_lone_surrogates() {
+        let mut high_only = JsonParser::new(r#""\uD83D""#);
+        assert!(high_only.parse_value().is_err());
+
+        let mut low_only = JsonParser::new(r#""\uDC00""#);
+        assert!(low_only.parse_value().is_err());
+    }
+
+    #[test]
+    fn fail_closed_on_partial_repo_failure() {
+        let ok_archive = RepoArchive {
+            info: sample_repo("ok-repo"),
+            status: Ok(()),
+            files: Vec::new(),
+            skipped: 0,
+            total_bytes: 0,
+        };
+        assert!(check_archive_complete(std::slice::from_ref(&ok_archive)).is_ok());
+
+        let failed_archive = RepoArchive {
+            info: sample_repo("broken-repo"),
+            status: Err("clone failed".to_string()),
+            files: Vec::new(),
+            skipped: 0,
+            total_bytes: 0,
+        };
+        let err = check_archive_complete(&[ok_archive, failed_archive]).unwrap_err();
+        assert!(err.contains("1 of 2"));
+        assert!(err.contains("broken-repo"));
+    }
+
+    #[test]
+    fn collect_repo_archive_resets_stats_on_error() {
+        let missing = env::temp_dir().join("export-public-repos-md-nonexistent-dir-test");
+        let _ = fs::remove_dir_all(&missing);
+        let archive = collect_repo_archive(&sample_repo("missing"), &missing, false);
+        assert!(archive.status.is_err());
+        assert!(archive.files.is_empty());
+        assert_eq!(archive.skipped, 0);
+        assert_eq!(archive.total_bytes, 0);
+    }
+
+    #[test]
+    fn sha256_known_vectors() {
+        let empty = Sha256::new().finalize_hex();
+        assert_eq!(
+            empty,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let mut h = Sha256::new();
+        h.update(b"abc");
+        assert_eq!(
+            h.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }

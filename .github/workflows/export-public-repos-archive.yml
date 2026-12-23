@@ -31,8 +31,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile zero-dependency Rust exporter
+      - name: Compile and test zero-dependency Rust exporter
         run: |
+          set -euo pipefail
+          rustc --edition 2021 --test -D warnings scripts/export_public_repos_md.rs -o /tmp/export-public-repos-md-test
+          /tmp/export-public-repos-md-test
           rustc --edition 2021 -O -D warnings scripts/export_public_repos_md.rs -o /tmp/export-public-repos-md
 
       - name: Generate combined Markdown and ZIP archive
@@ -41,6 +44,7 @@ jobs:
           INPUT_NO_FORKS: ${{ inputs.no_forks }}
           INPUT_EXCLUDE_LOCKS: ${{ inputs.exclude_locks }}
         run: |
+          set -euo pipefail
           EXTRA_ARGS=()
           if [ "${INPUT_NO_FORKS}" = "true" ]; then
             EXTRA_ARGS+=(--no-forks)
@@ -59,6 +63,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          test -s "seduce0068_all_public_repos.md.zip"
           TAG="latest-archive"
           NOTES_FILE="/tmp/release-notes.md"
           {
