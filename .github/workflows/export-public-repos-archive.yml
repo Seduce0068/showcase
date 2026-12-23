@@ -1,0 +1,85 @@
+name: Export Public Repos Markdown Archive
+
+on:
+  schedule:
+    # Weekly on Sunday 18:00 UTC (Monday 03:00 JST)
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+    inputs:
+      no_forks:
+        description: 'Exclude forked repositories'
+        required: false
+        default: false
+        type: boolean
+      exclude_locks:
+        description: 'Exclude lockfiles (Cargo.lock, package-lock.json, etc.)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: export-public-repos-archive
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile and test zero-dependency Rust exporter
+        run: |
+          set -euo pipefail
+          rustc --edition 2021 --test -D warnings scripts/export_public_repos_md.rs -o /tmp/export-public-repos-md-test
+          /tmp/export-public-repos-md-test
+          rustc --edition 2021 -O -D warnings scripts/export_public_repos_md.rs -o /tmp/export-public-repos-md
+
+      - name: Generate combined Markdown and ZIP archive
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_NO_FORKS: ${{ inputs.no_forks }}
+          INPUT_EXCLUDE_LOCKS: ${{ inputs.exclude_locks }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${INPUT_NO_FORKS}" = "true" ]; then
+            EXTRA_ARGS+=(--no-forks)
+          fi
+          if [ "${INPUT_EXCLUDE_LOCKS}" = "true" ]; then
+            EXTRA_ARGS+=(--exclude-locks)
+          fi
+          /tmp/export-public-repos-md \
+            --user "${GITHUB_REPOSITORY_OWNER}" \
+            --out "seduce0068_all_public_repos.md" \
+            --cache-dir "/tmp/public-repos-cache" \
+            --zip \
+            "${EXTRA_ARGS[@]}" | tee /tmp/export-summary.txt
+
+      - name: Publish latest GitHub Release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -s "seduce0068_all_public_repos.md.zip"
+          TAG="latest-archive"
+          NOTES_FILE="/tmp/release-notes.md"
+          {
+            echo "Automated combined text archive of all public repositories for \`${GITHUB_REPOSITORY_OWNER}\`."
+            echo ""
+            echo '```text'
+            cat /tmp/export-summary.txt
+            echo '```'
+          } > "${NOTES_FILE}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "seduce0068_all_public_repos.md.zip" --clobber
+            gh release edit "${TAG}" --title "Latest Public Repos Archive" --notes-file "${NOTES_FILE}"
+          else
+            gh release create "${TAG}" "seduce0068_all_public_repos.md.zip" \
+              --title "Latest Public Repos Archive" \
+              --notes-file "${NOTES_FILE}"
+          fi
