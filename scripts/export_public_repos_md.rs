@@ -82,6 +82,8 @@ struct Config {
     include_private: bool,
     no_forks: bool,
     exclude_locks: bool,
+    exclude_repos: BTreeSet<String>,
+    max_file_bytes: Option<u64>,
     compress: CompressMode,
     max_words: Option<usize>,
     upload_notebook: bool,
@@ -137,6 +139,8 @@ fn print_usage() {
            --include-private        Include private repos owned by --user (requires GITHUB_TOKEN or gh auth token)\n\
            --no-forks               Exclude forked repositories\n\
            --exclude-locks          Exclude lockfiles (Cargo.lock, package-lock.json, etc.)\n\
+           --exclude-repo <NAME>    Exclude repository by name (case-insensitive, repeatable)\n\
+           --max-file-bytes <N>     Skip individual files larger than N bytes\n\
            --max-words <N>          Split output into <= N-word Markdown parts (auto 400000 with --upload-notebook)\n\
            --zip                    Shorthand for --compress zip\n\
            --compress <MODE>        Compression: none | zip | xz | gz (default: none)\n\
@@ -179,6 +183,8 @@ fn parse_args() -> Result<Config, String> {
     let mut include_private = false;
     let mut no_forks = false;
     let mut exclude_locks = false;
+    let mut exclude_repos: BTreeSet<String> = BTreeSet::new();
+    let mut max_file_bytes: Option<u64> = None;
     let mut compress = CompressMode::None;
     let mut max_words: Option<usize> = None;
     let mut upload_notebook = false;
@@ -225,6 +231,23 @@ fn parse_args() -> Result<Config, String> {
             "--include-private" => include_private = true,
             "--no-forks" => no_forks = true,
             "--exclude-locks" => exclude_locks = true,
+            "--exclude-repo" => {
+                let name = args.next().ok_or("--exclude-repo requires a value")?;
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    exclude_repos.insert(trimmed.to_ascii_lowercase());
+                }
+            }
+            "--max-file-bytes" => {
+                let v = args.next().ok_or("--max-file-bytes requires a value")?;
+                let n = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --max-file-bytes value: {v}"))?;
+                if n == 0 {
+                    return Err("--max-file-bytes must be >= 1".to_string());
+                }
+                max_file_bytes = Some(n);
+            }
             "--zip" => compress = CompressMode::Zip,
             "--compress" => {
                 let mode = args.next().ok_or("--compress requires a value")?;
@@ -275,6 +298,8 @@ fn parse_args() -> Result<Config, String> {
         include_private,
         no_forks,
         exclude_locks,
+        exclude_repos,
+        max_file_bytes,
         compress,
         max_words,
         upload_notebook,
@@ -601,6 +626,10 @@ fn git_extraheader_value(token: &str) -> String {
     format!("AUTHORIZATION: basic {}", base64_encode(creds.as_bytes()))
 }
 
+fn is_repo_excluded(name: &str, excluded: &BTreeSet<String>) -> bool {
+    excluded.contains(&name.to_ascii_lowercase())
+}
+
 fn repo_owned_by(obj: &BTreeMap<String, Json>, expected_user: &str) -> bool {
     match obj.get("owner") {
         Some(Json::Object(owner)) => json_str(owner, "login").eq_ignore_ascii_case(expected_user),
@@ -675,6 +704,9 @@ fn fetch_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
                 }
                 let private = json_bool(&obj, "private");
                 let name = json_str(&obj, "name");
+                if is_repo_excluded(&name, &cfg.exclude_repos) {
+                    continue;
+                }
                 let clone_url = json_str(&obj, "clone_url");
                 let html_url = json_str(&obj, "html_url");
                 let default_branch = json_str(&obj, "default_branch");
@@ -895,6 +927,7 @@ fn collect_repo_files(
     root: &Path,
     dir: &Path,
     exclude_locks: bool,
+    max_file_bytes: Option<u64>,
     out_files: &mut Vec<TextFileEntry>,
     skipped: &mut usize,
     total_bytes: &mut usize,
@@ -933,6 +966,15 @@ fn collect_repo_files(
             *skipped += 1;
             continue;
         }
+        if let Some(limit) = max_file_bytes {
+            match fs::metadata(&fp) {
+                Ok(m) if m.len() <= limit => {}
+                _ => {
+                    *skipped += 1;
+                    continue;
+                }
+            }
+        }
         let raw = match fs::read(&fp) {
             Ok(b) => b,
             Err(_) => {
@@ -970,12 +1012,25 @@ fn collect_repo_files(
     }
 
     for sub in subdirs {
-        collect_repo_files(root, &sub, exclude_locks, out_files, skipped, total_bytes)?;
+        collect_repo_files(
+            root,
+            &sub,
+            exclude_locks,
+            max_file_bytes,
+            out_files,
+            skipped,
+            total_bytes,
+        )?;
     }
     Ok(())
 }
 
-fn collect_repo_archive(repo: &RepoInfo, repo_dir: &Path, exclude_locks: bool) -> RepoArchive {
+fn collect_repo_archive(
+    repo: &RepoInfo,
+    repo_dir: &Path,
+    exclude_locks: bool,
+    max_file_bytes: Option<u64>,
+) -> RepoArchive {
     let mut files = Vec::new();
     let mut skipped = 0usize;
     let mut total_bytes = 0usize;
@@ -983,6 +1038,7 @@ fn collect_repo_archive(repo: &RepoInfo, repo_dir: &Path, exclude_locks: bool) -
         repo_dir,
         repo_dir,
         exclude_locks,
+        max_file_bytes,
         &mut files,
         &mut skipped,
         &mut total_bytes,
@@ -2086,7 +2142,7 @@ fn run() -> Result<(), String> {
                     &cfg.user_agent,
                     cfg.github_token.as_deref(),
                 ) {
-                    Ok(repo_dir) => collect_repo_archive(repo, &repo_dir, cfg.exclude_locks),
+                    Ok(repo_dir) => collect_repo_archive(repo, &repo_dir, cfg.exclude_locks, cfg.max_file_bytes),
                     Err(err) => {
                         eprintln!("  [FAILED] {}: {}", repo.name, err);
                         RepoArchive {
@@ -2391,7 +2447,7 @@ mod tests {
     fn collect_repo_archive_resets_stats_on_error() {
         let missing = env::temp_dir().join("export-public-repos-md-nonexistent-dir-test");
         let _ = fs::remove_dir_all(&missing);
-        let archive = collect_repo_archive(&sample_repo("missing"), &missing, false);
+        let archive = collect_repo_archive(&sample_repo("missing"), &missing, false, None);
         assert!(archive.status.is_err());
         assert!(archive.files.is_empty());
         assert_eq!(archive.skipped, 0);
@@ -2601,5 +2657,28 @@ mod tests {
         assert!(docs[0].full_text.contains("# example All Repositories Archive"));
         assert!(!docs[0].full_text.contains("Public Repositories Archive"));
         assert!(docs[0].full_text.contains("- **Visibility**: Private"));
+    }
+
+    #[test]
+    fn is_repo_excluded_matches_case_insensitively() {
+        let mut excluded = BTreeSet::new();
+        excluded.insert("big-logs".to_string());
+        assert!(is_repo_excluded("Big-Logs", &excluded));
+        assert!(!is_repo_excluded("small-app", &excluded));
+    }
+
+    #[test]
+    fn collect_repo_archive_skips_files_over_max_file_bytes() {
+        let dir = env::temp_dir().join(format!("export-max-bytes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::write(dir.join("small.txt"), "hello").expect("write small");
+        fs::write(dir.join("large.txt"), "a".repeat(200)).expect("write large");
+        let archive = collect_repo_archive(&sample_repo("size-test"), &dir, false, Some(50));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(archive.status.is_ok());
+        assert_eq!(archive.files.len(), 1);
+        assert_eq!(archive.files[0].rel_path, "small.txt");
+        assert_eq!(archive.skipped, 1);
     }
 }
