@@ -131,8 +131,8 @@ fn print_usage() {
          \n\
          Options:\n\
            --user <NAME>            GitHub username (default: {DEFAULT_USER})\n\
-           --out <PATH>             Output Markdown path (default: ./<user>_all_public_repos.md)\n\
-           --cache-dir <DIR>        Shallow-clone cache directory (default: ~/.cache/public-repos-md/<user>)\n\
+           --out <PATH>             Output Markdown path (default: ./<user>_all_public_repos.md or _all_repos.md)\n\
+           --cache-dir <DIR>        Shallow-clone cache dir (default: ~/.cache/public-repos-md/<user> or <user>-all)\n\
            --jobs <N>               Parallel clone/fetch workers (default: 8)\n\
            --include-private        Include private repos owned by --user (requires GITHUB_TOKEN or gh auth token)\n\
            --no-forks               Exclude forked repositories\n\
@@ -553,7 +553,7 @@ fn resolve_github_token(include_private: bool) -> Result<Option<String>, String>
         return Ok(None);
     }
     if let Ok(out) = Command::new("gh")
-        .args(["auth", "token"])
+        .args(["auth", "token", "--hostname", "github.com"])
         .stdin(Stdio::null())
         .output()
     {
@@ -1232,6 +1232,7 @@ fn build_chunks_by_words(archives: &[RepoArchive], max_words: usize) -> Vec<Buil
 
 fn build_chunk_documents(
     user: &str,
+    include_private: bool,
     archives: &[RepoArchive],
     generated_at: &str,
     max_words: usize,
@@ -1239,12 +1240,17 @@ fn build_chunk_documents(
     let built = build_chunks_by_words(archives, max_words);
     let total = built.len();
     let mut docs = Vec::with_capacity(total);
+    let archive_scope = if include_private {
+        "All Repositories Archive"
+    } else {
+        "Public Repositories Archive"
+    };
 
     for (i, chunk) in built.into_iter().enumerate() {
         let part_num = i + 1;
         let repo_summary = format_repo_list_bounded(&chunk.repos);
         let header = format!(
-            "# {user} Public Repositories Archive (Part {part_num}/{total})\n\n\
+            "# {user} {archive_scope} (Part {part_num}/{total})\n\n\
              - **GitHub Account**: `https://github.com/{user}`\n\
              - **Generated At**: {generated_at}\n\
              - **Repositories in Part ({})**: {repo_summary}\n\n",
@@ -1288,7 +1294,7 @@ fn write_chunked_markdown(
     generated_at: &str,
     max_words: usize,
 ) -> Result<Vec<ChunkOutput>, String> {
-    let docs = build_chunk_documents(&cfg.user, archives, generated_at, max_words)?;
+    let docs = build_chunk_documents(&cfg.user, cfg.include_private, archives, generated_at, max_words)?;
     let total = docs.len();
     let mut outputs = Vec::with_capacity(total);
 
@@ -1303,6 +1309,9 @@ fn write_chunked_markdown(
 
         let file = File::create(&path)
             .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
+        if cfg.include_private {
+            set_private_file_0600(&path)?;
+        }
         let mut out = BufWriter::with_capacity(1024 * 1024, file);
         out.write_all(doc.full_text.as_bytes())
             .and_then(|_| out.flush())
@@ -1956,6 +1965,73 @@ fn compress_paths(
 // Main pipeline
 // ---------------------------------------------------------------------------
 
+fn ensure_private_dir_0700(dir: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to use symlink as private cache dir: {}",
+                dir.display()
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(format!(
+                "private cache path exists and is not a directory: {}",
+                dir.display()
+            ));
+        }
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            if let Some(parent) = dir.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!("failed to create parent dir {}: {e}", parent.display())
+                    })?;
+                }
+            }
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| format!("failed to create private cache dir {}: {e}", dir.display()))?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("failed to create cache dir {}: {e}", dir.display()))?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+            format!(
+                "failed to enforce 0700 permissions on private cache dir {}: {e}",
+                dir.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn set_private_file_0600(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+            format!(
+                "failed to enforce 0600 permissions on private output {}: {e}",
+                path.display()
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("Error: {e}");
@@ -1965,12 +2041,11 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let cfg = parse_args()?;
-    fs::create_dir_all(&cfg.cache_dir)
-        .map_err(|e| format!("failed to create cache dir {}: {e}", cfg.cache_dir.display()))?;
-    #[cfg(unix)]
     if cfg.include_private {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&cfg.cache_dir, fs::Permissions::from_mode(0o700));
+        ensure_private_dir_0700(&cfg.cache_dir)?;
+    } else {
+        fs::create_dir_all(&cfg.cache_dir)
+            .map_err(|e| format!("failed to create cache dir {}: {e}", cfg.cache_dir.display()))?;
     }
     if let Some(parent) = cfg.out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -2068,6 +2143,9 @@ fn run() -> Result<(), String> {
     } else {
         let file = File::create(&cfg.out_path)
             .map_err(|e| format!("failed to create {}: {e}", cfg.out_path.display()))?;
+        if cfg.include_private {
+            set_private_file_0600(&cfg.out_path)?;
+        }
         let mut out = BufWriter::with_capacity(1024 * 1024, file);
 
         let title_scope = if cfg.include_private {
@@ -2186,6 +2264,9 @@ fn run() -> Result<(), String> {
 
     let paths_only: Vec<PathBuf> = produced_files.iter().map(|(p, _)| p.clone()).collect();
     if let Some(comp_path) = compress_paths(&cfg.out_path, &paths_only, cfg.compress)? {
+        if cfg.include_private {
+            set_private_file_0600(&comp_path)?;
+        }
         let comp_size = fs::metadata(&comp_path).map_err(|e| e.to_string())?.len();
         println!("Compressed: {}", comp_path.display());
         println!(
@@ -2199,10 +2280,14 @@ fn run() -> Result<(), String> {
         let notebook_name = match cfg.notebook_id {
             Some(ref id) => normalize_notebook_name(id),
             None => {
-                let title = cfg
-                    .notebook_title
-                    .clone()
-                    .unwrap_or_else(|| format!("{} Public Repos {}", cfg.user, utc_today_ymd()));
+                let title = cfg.notebook_title.clone().unwrap_or_else(|| {
+                    let kind = if cfg.include_private {
+                        "All Repos"
+                    } else {
+                        "Public Repos"
+                    };
+                    format!("{} {kind} {}", cfg.user, utc_today_ymd())
+                });
                 eprintln!("Creating Gemini Notebook \"{title}\"...");
                 create_notebook(&auth, &title)?
             }
@@ -2358,7 +2443,7 @@ mod tests {
                 total_bytes: 0,
             },
         ];
-        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+        let docs = build_chunk_documents("example", false, &archives, "2026-12-23T00:00:00Z", 1_000)
             .expect("chunk documents should fit within cap");
         assert!(docs.len() >= 2);
         for d in &docs {
@@ -2390,7 +2475,7 @@ mod tests {
             skipped: 0,
             total_bytes: 0,
         }];
-        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+        let docs = build_chunk_documents("example", false, &archives, "2026-12-23T00:00:00Z", 1_000)
             .expect("long single line should split within cap");
         assert!(docs.len() >= 2);
         for d in &docs {
@@ -2417,7 +2502,7 @@ mod tests {
                 total_bytes: 0,
             })
             .collect();
-        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+        let docs = build_chunk_documents("example", false, &archives, "2026-12-23T00:00:00Z", 1_000)
             .expect("many small repos should stay within cap");
         assert!(!docs.is_empty());
         let mut saw_bounded = false;
@@ -2493,5 +2578,28 @@ mod tests {
         assert!(repo_owned_by(&repo, "exampleuser"));
         assert!(!repo_owned_by(&repo, "otheruser"));
         assert!(!repo_owned_by(&BTreeMap::new(), "exampleuser"));
+    }
+
+    #[test]
+    fn chunk_header_reflects_private_mode() {
+        let mut info = sample_repo("secret-repo");
+        info.private = true;
+        let archives = vec![RepoArchive {
+            info,
+            status: Ok(()),
+            files: vec![TextFileEntry {
+                rel_path: "README.md".to_string(),
+                lang: "markdown".to_string(),
+                content: "private content\n".to_string(),
+            }],
+            skipped: 0,
+            total_bytes: 0,
+        }];
+        let docs = build_chunk_documents("example", true, &archives, "2026-12-23T00:00:00Z", 1_000)
+            .expect("private chunk should render");
+        assert_eq!(docs.len(), 1);
+        assert!(docs[0].full_text.contains("# example All Repositories Archive"));
+        assert!(!docs[0].full_text.contains("Public Repositories Archive"));
+        assert!(docs[0].full_text.contains("- **Visibility**: Private"));
     }
 }
