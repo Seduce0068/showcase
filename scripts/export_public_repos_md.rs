@@ -1,17 +1,27 @@
 //! Zero-dependency single-file Rust CLI to archive all public GitHub repositories
-//! of a user into a single combined Markdown file.
+//! of a user into a single combined Markdown file (or word-bounded chunks) and
+//! optionally upload them directly to Gemini Notebook via the official REST API.
 //!
 //! Build:
-//!   rustc -O export_public_repos_md.rs -o export-public-repos-md
+//!   rustc --edition 2021 -O export_public_repos_md.rs -o export-public-repos-md
 //!
-//! Run:
-//!   ./export-public-repos-md --user Seduce0068 --out seduce0068_all_public_repos.md --compress zip
+//! Test:
+//!   rustc --edition 2021 --test -D warnings export_public_repos_md.rs -o /tmp/export-test && /tmp/export-test
+//!
+//! Run (single file + ZIP):
+//!   ./export-public-repos-md --user Seduce0068 --out seduce0068_all_public_repos.md --zip
+//!
+//! Run (split <= 400k words & upload to a new Gemini Notebook):
+//!   ./export-public-repos-md --user Seduce0068 --out /tmp/repos.md \
+//!     --exclude-locks --no-forks --max-words 400000 --upload-notebook
 //!
 //! Optional environment variables:
-//!   GITHUB_TOKEN  - Increases GitHub API rate limit (60/h -> 5000/h)
-//!   USER_AGENT    - Overrides HTTP User-Agent header
+//!   GITHUB_TOKEN          - Increases GitHub API rate limit (60/h -> 5000/h)
+//!   USER_AGENT            - Overrides HTTP User-Agent header
+//!   NOTEBOOK_ACCESS_TOKEN - OAuth 2.0 Bearer token with notebook scope (fallback: gcloud ADC)
+//!   NOTEBOOK_PROJECT_ID   - GCP quota project ID for x-goog-user-project (fallback: GOOGLE_CLOUD_PROJECT / gcloud)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -20,10 +30,14 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_USER: &str = "Seduce0068";
-const DEFAULT_USER_AGENT: &str = "export-public-repos-md/1.0";
+const DEFAULT_USER_AGENT: &str = "export-public-repos-md/1.1";
+const NOTEBOOK_API_ROOT: &str = "https://notebook.googleapis.com/v1";
+const NOTEBOOK_UPLOAD_ROOT: &str = "https://notebook.googleapis.com/upload/v1";
+const DEFAULT_NOTEBOOK_MAX_WORDS: usize = 400_000;
+const MAX_HEADER_REPOS: usize = 20;
 
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "tiff", "tif",
@@ -68,6 +82,11 @@ struct Config {
     no_forks: bool,
     exclude_locks: bool,
     compress: CompressMode,
+    max_words: Option<usize>,
+    upload_notebook: bool,
+    notebook_id: Option<String>,
+    notebook_title: Option<String>,
+    wait_active: bool,
     user_agent: String,
     github_token: Option<String>,
 }
@@ -96,6 +115,14 @@ struct RepoArchive {
     total_bytes: usize,
 }
 
+struct ChunkOutput {
+    path: PathBuf,
+    display_name: String,
+    word_count: usize,
+    byte_len: u64,
+    repos: Vec<String>,
+}
+
 fn print_usage() {
     eprintln!(
         "Usage: export-public-repos-md [OPTIONS]\n\
@@ -107,8 +134,13 @@ fn print_usage() {
            --jobs <N>               Parallel clone/fetch workers (default: 8)\n\
            --no-forks               Exclude forked repositories\n\
            --exclude-locks          Exclude lockfiles (Cargo.lock, package-lock.json, etc.)\n\
+           --max-words <N>          Split output into <= N-word Markdown parts (auto 400000 with --upload-notebook)\n\
            --zip                    Shorthand for --compress zip\n\
            --compress <MODE>        Compression: none | zip | xz | gz (default: none)\n\
+           --upload-notebook        Upload generated Markdown file(s) to Gemini Notebook API\n\
+           --notebook-id <ID>       Existing notebook ID or notebooks/<id> (default: create new notebook)\n\
+           --notebook-title <NAME>  Display name when creating a new notebook\n\
+           --no-wait                Do not poll GetSource for ACTIVE state after upload\n\
            -h, --help               Show this help"
     );
 }
@@ -139,6 +171,11 @@ fn parse_args() -> Result<Config, String> {
     let mut no_forks = false;
     let mut exclude_locks = false;
     let mut compress = CompressMode::None;
+    let mut max_words: Option<usize> = None;
+    let mut upload_notebook = false;
+    let mut notebook_id: Option<String> = None;
+    let mut notebook_title: Option<String> = None;
+    let mut wait_active = true;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -166,6 +203,16 @@ fn parse_args() -> Result<Config, String> {
                     return Err("--jobs must be >= 1".to_string());
                 }
             }
+            "--max-words" => {
+                let v = args.next().ok_or("--max-words requires a value")?;
+                let n = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --max-words value: {v}"))?;
+                if n < 1_000 {
+                    return Err("--max-words must be >= 1000".to_string());
+                }
+                max_words = Some(n);
+            }
             "--no-forks" => no_forks = true,
             "--exclude-locks" => exclude_locks = true,
             "--zip" => compress = CompressMode::Zip,
@@ -179,8 +226,20 @@ fn parse_args() -> Result<Config, String> {
                     _ => return Err(format!("unsupported --compress mode: {mode}")),
                 };
             }
+            "--upload-notebook" => upload_notebook = true,
+            "--notebook-id" => {
+                notebook_id = Some(args.next().ok_or("--notebook-id requires a value")?);
+            }
+            "--notebook-title" => {
+                notebook_title = Some(args.next().ok_or("--notebook-title requires a value")?);
+            }
+            "--no-wait" => wait_active = false,
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+
+    if upload_notebook && max_words.is_none() {
+        max_words = Some(DEFAULT_NOTEBOOK_MAX_WORDS);
     }
 
     let out_path = out_path.unwrap_or_else(|| {
@@ -201,13 +260,18 @@ fn parse_args() -> Result<Config, String> {
         no_forks,
         exclude_locks,
         compress,
+        max_words,
+        upload_notebook,
+        notebook_id,
+        notebook_title,
+        wait_active,
         user_agent,
         github_token,
     })
 }
 
 // ---------------------------------------------------------------------------
-// Minimal RFC 8259 JSON parser (std-only, supports UTF-16 surrogate pairs)
+// Minimal RFC 8259 JSON parser & serializer helpers (std-only)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -422,6 +486,42 @@ fn json_bool(obj: &BTreeMap<String, Json>, key: &str) -> bool {
     matches!(obj.get(key), Some(Json::Bool(true)))
 }
 
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 2);
+    out.push('"');
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn curl_config_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' | '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 // ---------------------------------------------------------------------------
 // GitHub API & git sync
 // ---------------------------------------------------------------------------
@@ -435,25 +535,33 @@ fn fetch_public_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
             "https://api.github.com/users/{}/repos?type=public&per_page=100&page={}",
             cfg.user, page
         );
-        let mut cmd = Command::new("curl");
-        cmd.args([
-            "-sS",
-            "--fail",
-            "--retry",
-            "3",
-            "-A",
-            &cfg.user_agent,
-            "-H",
-            "Accept: application/vnd.github+json",
-        ]);
+        let mut config_lines = format!(
+            "user-agent = {}\nheader = {}\n",
+            curl_config_escape(&cfg.user_agent),
+            curl_config_escape("Accept: application/vnd.github+json"),
+        );
         if let Some(ref tok) = cfg.github_token {
-            cmd.args(["-H", &format!("Authorization: Bearer {tok}")]);
+            config_lines.push_str(&format!(
+                "header = {}\n",
+                curl_config_escape(&format!("Authorization: Bearer {tok}"))
+            ));
         }
-        cmd.arg(&url);
 
-        let output = cmd
-            .output()
+        let mut child = Command::new("curl")
+            .args(["-sS", "--fail", "--retry", "3", "-K", "-", &url])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("failed to execute curl: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(config_lines.as_bytes())
+                .map_err(|e| format!("failed to write curl config: {e}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("failed to wait for curl: {e}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("curl failed on page {page}: {stderr}"));
@@ -541,7 +649,6 @@ fn sync_repo(repo: &RepoInfo, cache_dir: &Path, user_agent: &str) -> Result<Path
             let _ = run_git(&["-C", &dest_str, "clean", "-fdx"], user_agent);
             return Ok(dest);
         }
-        // Fallback: re-clone cleanly if cached repo is corrupted or branch diverged
         let _ = fs::remove_dir_all(&dest);
     } else if dest.exists() {
         let _ = fs::remove_dir_all(&dest);
@@ -733,8 +840,7 @@ fn collect_repo_files(
                     .unwrap_or(&fp)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let byte_len = s.len();
-                *total_bytes += byte_len;
+                *total_bytes += s.len();
                 out_files.push(TextFileEntry {
                     rel_path: rel,
                     lang: detect_lang(&fp).to_string(),
@@ -753,11 +859,355 @@ fn collect_repo_files(
     Ok(())
 }
 
+fn collect_repo_archive(repo: &RepoInfo, repo_dir: &Path, exclude_locks: bool) -> RepoArchive {
+    let mut files = Vec::new();
+    let mut skipped = 0usize;
+    let mut total_bytes = 0usize;
+    match collect_repo_files(
+        repo_dir,
+        repo_dir,
+        exclude_locks,
+        &mut files,
+        &mut skipped,
+        &mut total_bytes,
+    ) {
+        Ok(()) => RepoArchive {
+            info: repo.clone(),
+            status: Ok(()),
+            files,
+            skipped,
+            total_bytes,
+        },
+        Err(e) => {
+            let err = e.to_string();
+            eprintln!("  [FAILED] {} (scan): {}", repo.name, err);
+            RepoArchive {
+                info: repo.clone(),
+                status: Err(err),
+                files: Vec::new(),
+                skipped: 0,
+                total_bytes: 0,
+            }
+        }
+    }
+}
+
+fn check_archive_complete(archives: &[RepoArchive]) -> Result<(), String> {
+    let failed: Vec<&str> = archives
+        .iter()
+        .filter(|a| a.status.is_err())
+        .map(|a| a.info.name.as_str())
+        .collect();
+    if !failed.is_empty() {
+        return Err(format!(
+            "{} of {} repositories failed to sync/export ({}); aborting to prevent publishing an incomplete archive",
+            failed.len(),
+            archives.len(),
+            failed.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Chunked Markdown rendering (--max-words)
+// ---------------------------------------------------------------------------
+
+fn count_words(s: &str) -> usize {
+    s.split_whitespace().count()
+}
+
+fn split_line_by_words(line: &str, max_words: usize) -> Vec<String> {
+    let limit = max_words.max(1);
+    if count_words(line) <= limit {
+        return vec![line.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut count = 0usize;
+    for tok in line.split_whitespace() {
+        if count == limit {
+            buf.push('\n');
+            out.push(std::mem::take(&mut buf));
+            count = 0;
+        }
+        if count > 0 {
+            buf.push(' ');
+        }
+        buf.push_str(tok);
+        count += 1;
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+        out.push(buf);
+    }
+    out
+}
+
+fn format_repo_list_bounded(repos: &[String]) -> String {
+    if repos.len() <= MAX_HEADER_REPOS {
+        repos.join(", ")
+    } else {
+        let shown = repos[..MAX_HEADER_REPOS].join(", ");
+        let remaining = repos.len() - MAX_HEADER_REPOS;
+        format!("{shown} (+{remaining} more)")
+    }
+}
+
+fn render_file_block(repo_name: &str, rel_path: &str, lang: &str, content: &str) -> String {
+    let fence = choose_fence(content);
+    let mut s = String::with_capacity(content.len() + rel_path.len() + 64);
+    s.push_str("### `");
+    s.push_str(repo_name);
+    s.push('/');
+    s.push_str(rel_path);
+    s.push_str("`\n\n");
+    s.push_str(&fence);
+    s.push_str(lang);
+    s.push('\n');
+    s.push_str(content);
+    if !content.is_empty() && !content.ends_with('\n') {
+        s.push('\n');
+    }
+    s.push_str(&fence);
+    s.push_str("\n\n");
+    s
+}
+
+struct BuiltChunk {
+    repos: Vec<String>,
+    body: String,
+}
+
+struct RenderedChunkDoc {
+    repos: Vec<String>,
+    full_text: String,
+    word_count: usize,
+}
+
+fn build_chunks_by_words(archives: &[RepoArchive], max_words: usize) -> Vec<BuiltChunk> {
+    // Bounded header (<= 20 repo names + fixed metadata) is always well under 120 words.
+    let header_reserve = 250usize.min(max_words / 5);
+    let budget = max_words.saturating_sub(header_reserve).max(1);
+
+    let mut chunks: Vec<BuiltChunk> = Vec::new();
+    let mut cur_body = String::new();
+    let mut cur_words = 0usize;
+    let mut cur_repos: BTreeSet<String> = BTreeSet::new();
+
+    let flush = |chunks: &mut Vec<BuiltChunk>,
+                 cur_body: &mut String,
+                 cur_words: &mut usize,
+                 cur_repos: &mut BTreeSet<String>| {
+        if !cur_body.is_empty() {
+            chunks.push(BuiltChunk {
+                repos: cur_repos.iter().cloned().collect(),
+                body: std::mem::take(cur_body),
+            });
+            *cur_words = 0;
+            cur_repos.clear();
+        }
+    };
+
+    for a in archives {
+        let mut repo_header = format!(
+            "## Repository: {}\n\n- **URL**: {}\n- **Default Branch**: `{}`\n- **Fork**: {}\n",
+            a.info.name,
+            a.info.html_url,
+            a.info.default_branch,
+            if a.info.fork { "Yes" } else { "No" }
+        );
+        if !a.info.description.is_empty() {
+            repo_header.push_str(&format!("- **Description**: {}\n", a.info.description));
+        }
+        repo_header.push_str(&format!(
+            "- **Text Files Included**: {} (Skipped: {})\n\n",
+            a.files.len(),
+            a.skipped
+        ));
+        let repo_header_words = count_words(&repo_header);
+
+        let repo_total_words: usize = repo_header_words
+            + a.files
+                .iter()
+                .map(|f| count_words(&f.content) + 8)
+                .sum::<usize>();
+
+        // Prefer keeping an entire repo together if it fits in a fresh chunk
+        if !cur_body.is_empty()
+            && repo_total_words <= budget
+            && cur_words + repo_total_words > budget
+        {
+            flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+        }
+
+        if cur_words + repo_header_words > budget && !cur_body.is_empty() {
+            flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+        }
+        cur_body.push_str(&repo_header);
+        cur_words += repo_header_words;
+        cur_repos.insert(a.info.name.clone());
+
+        for f in &a.files {
+            let block = render_file_block(&a.info.name, &f.rel_path, &f.lang, &f.content);
+            let block_words = count_words(&block);
+
+            if block_words <= budget {
+                let cont = format!("## Repository: {} (continued)\n\n", a.info.name);
+                let cont_words = count_words(&cont);
+                if cur_words + block_words > budget && !cur_body.is_empty() {
+                    flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+                    if cont_words + block_words <= budget {
+                        cur_words += cont_words;
+                        cur_body.push_str(&cont);
+                    }
+                }
+                cur_body.push_str(&block);
+                cur_words += block_words;
+                cur_repos.insert(a.info.name.clone());
+            } else {
+                // Single file exceeds budget: split on line boundaries, and split overlong single lines by words
+                let mut part_idx = 1usize;
+                let mut seg = String::new();
+                let mut seg_words = 0usize;
+                let file_budget = budget.saturating_sub(64).max(1);
+
+                for raw_line in f.content.split_inclusive('\n') {
+                    for line_piece in split_line_by_words(raw_line, file_budget) {
+                        let lw = count_words(&line_piece);
+                        if seg_words + lw > file_budget && !seg.is_empty() {
+                            let sub_rel = format!("{} (part {})", f.rel_path, part_idx);
+                            let sub_block =
+                                render_file_block(&a.info.name, &sub_rel, &f.lang, &seg);
+                            let sub_words = count_words(&sub_block);
+                            if cur_words + sub_words > budget && !cur_body.is_empty() {
+                                flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+                            }
+                            cur_body.push_str(&sub_block);
+                            cur_words += sub_words;
+                            cur_repos.insert(a.info.name.clone());
+                            seg.clear();
+                            seg_words = 0;
+                            part_idx += 1;
+                        }
+                        seg.push_str(&line_piece);
+                        seg_words += lw;
+                    }
+                }
+                if !seg.is_empty() {
+                    let sub_rel = format!("{} (part {})", f.rel_path, part_idx);
+                    let sub_block = render_file_block(&a.info.name, &sub_rel, &f.lang, &seg);
+                    let sub_words = count_words(&sub_block);
+                    if cur_words + sub_words > budget && !cur_body.is_empty() {
+                        flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+                    }
+                    cur_body.push_str(&sub_block);
+                    cur_words += sub_words;
+                    cur_repos.insert(a.info.name.clone());
+                }
+            }
+        }
+    }
+
+    flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+    chunks
+}
+
+fn build_chunk_documents(
+    user: &str,
+    archives: &[RepoArchive],
+    generated_at: &str,
+    max_words: usize,
+) -> Result<Vec<RenderedChunkDoc>, String> {
+    let built = build_chunks_by_words(archives, max_words);
+    let total = built.len();
+    let mut docs = Vec::with_capacity(total);
+
+    for (i, chunk) in built.into_iter().enumerate() {
+        let part_num = i + 1;
+        let repo_summary = format_repo_list_bounded(&chunk.repos);
+        let header = format!(
+            "# {user} Public Repositories Archive (Part {part_num}/{total})\n\n\
+             - **GitHub Account**: `https://github.com/{user}`\n\
+             - **Generated At**: {generated_at}\n\
+             - **Repositories in Part ({})**: {repo_summary}\n\n",
+            chunk.repos.len()
+        );
+        let mut full_text = String::with_capacity(header.len() + chunk.body.len());
+        full_text.push_str(&header);
+        full_text.push_str(&chunk.body);
+        let total_words = count_words(&full_text);
+        if total_words > max_words {
+            return Err(format!(
+                "internal word cap violation on part {part_num}/{total}: {total_words} > {max_words}"
+            ));
+        }
+        docs.push(RenderedChunkDoc {
+            repos: chunk.repos,
+            full_text,
+            word_count: total_words,
+        });
+    }
+    Ok(docs)
+}
+
+fn part_output_path(base: &Path, idx: usize, total: usize) -> PathBuf {
+    let width = if total >= 100 { 3 } else { 2 };
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("archive");
+    let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("md");
+    let fname = format!("{stem}_part{idx:0width$}.{ext}");
+    match base.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(fname),
+        _ => PathBuf::from(fname),
+    }
+}
+
+fn write_chunked_markdown(
+    cfg: &Config,
+    archives: &[RepoArchive],
+    generated_at: &str,
+    max_words: usize,
+) -> Result<Vec<ChunkOutput>, String> {
+    let docs = build_chunk_documents(&cfg.user, archives, generated_at, max_words)?;
+    let total = docs.len();
+    let mut outputs = Vec::with_capacity(total);
+
+    for (i, doc) in docs.into_iter().enumerate() {
+        let part_num = i + 1;
+        let path = part_output_path(&cfg.out_path, part_num, total);
+        let display_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("archive.md")
+            .to_string();
+
+        let file = File::create(&path)
+            .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
+        let mut out = BufWriter::with_capacity(1024 * 1024, file);
+        out.write_all(doc.full_text.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+
+        let byte_len = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        outputs.push(ChunkOutput {
+            path,
+            display_name,
+            word_count: doc.word_count,
+            byte_len,
+            repos: doc.repos,
+        });
+    }
+    Ok(outputs)
+}
+
 // ---------------------------------------------------------------------------
 // UTC ISO-8601 timestamp (std-only)
 // ---------------------------------------------------------------------------
 
-fn utc_now_rfc3339() -> String {
+fn utc_now_parts() -> (i64, u64, u64, i64, i64, i64) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -768,7 +1218,6 @@ fn utc_now_rfc3339() -> String {
     let min = (rem % 3600) / 60;
     let sec = rem % 60;
 
-    // Howard Hinnant's civil_from_days
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -779,8 +1228,17 @@ fn utc_now_rfc3339() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m, d, hour, min, sec)
+}
 
+fn utc_now_rfc3339() -> String {
+    let (year, m, d, hour, min, sec) = utc_now_parts();
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn utc_today_ymd() -> String {
+    let (year, m, d, _, _, _) = utc_now_parts();
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 // ---------------------------------------------------------------------------
@@ -840,14 +1298,14 @@ impl Sha256 {
         }
 
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for (&k, &word) in Self::K.iter().zip(w.iter()) {
+        for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let temp1 = h
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(k)
-                .wrapping_add(word);
+                .wrapping_add(Self::K[i])
+                .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -940,21 +1398,403 @@ fn sha256_file(path: &Path) -> io::Result<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Gemini Notebook API client (std-only via curl -K -)
+// ---------------------------------------------------------------------------
+
+struct NotebookAuth {
+    access_token: String,
+    project_id: String,
+}
+
+fn resolve_notebook_auth() -> Result<NotebookAuth, String> {
+    let access_token = match env::var("NOTEBOOK_ACCESS_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(t) => t.trim().to_string(),
+        None => {
+            let out = Command::new("gcloud")
+                .args(["auth", "application-default", "print-access-token"])
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "NOTEBOOK_ACCESS_TOKEN is not set and `gcloud` failed: {e}"
+                    )
+                })?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(format!(
+                    "gcloud auth application-default print-access-token failed: {err}"
+                ));
+            }
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+    };
+
+    let project_id = env::var("NOTEBOOK_PROJECT_ID")
+        .ok()
+        .or_else(|| env::var("GOOGLE_CLOUD_PROJECT").ok())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .map(Ok)
+        .unwrap_or_else(|| {
+            let out = Command::new("gcloud")
+                .args(["config", "get-value", "project"])
+                .output()
+                .map_err(|e| {
+                    format!("NOTEBOOK_PROJECT_ID is not set and `gcloud` failed: {e}")
+                })?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("gcloud config get-value project failed: {err}"));
+            }
+            let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if val.is_empty() || val == "(unset)" {
+                Err("NOTEBOOK_PROJECT_ID is not set and gcloud project is unset".to_string())
+            } else {
+                Ok(val)
+            }
+        })?;
+
+    Ok(NotebookAuth {
+        access_token,
+        project_id,
+    })
+}
+
+fn normalize_notebook_name(id_or_name: &str) -> String {
+    let trimmed = id_or_name.trim().trim_matches('/');
+    if trimmed.starts_with("notebooks/") {
+        trimmed.to_string()
+    } else {
+        format!("notebooks/{trimmed}")
+    }
+}
+
+fn notebook_curl_json(
+    auth: &NotebookAuth,
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let mut cfg_buf = format!(
+        "header = {}\nheader = {}\nheader = {}\n",
+        curl_config_escape(&format!("Authorization: Bearer {}", auth.access_token)),
+        curl_config_escape(&format!("x-goog-user-project: {}", auth.project_id)),
+        curl_config_escape("Content-Type: application/json"),
+    );
+    if let Some(b) = body {
+        cfg_buf.push_str(&format!("data-raw = {}\n", curl_config_escape(b)));
+    }
+
+    let mut child = Command::new("curl")
+        .args(["-sS", "-X", method, "-w", "\n%{http_code}", "-K", "-", url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn curl: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(cfg_buf.as_bytes())
+            .map_err(|e| format!("failed to write curl config: {e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("curl wait failed: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("curl {method} {url} failed: {stderr}"));
+    }
+
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let (resp_body, code_str) = raw
+        .rsplit_once('\n')
+        .ok_or_else(|| format!("malformed curl status output for {url}"))?;
+    let code = code_str
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| format!("invalid HTTP status code: {code_str}"))?;
+    Ok((code, resp_body.to_string()))
+}
+
+fn create_notebook(auth: &NotebookAuth, title: &str) -> Result<String, String> {
+    let url = format!("{NOTEBOOK_API_ROOT}/notebooks");
+    let body = format!("{{\"displayName\":{}}}", json_escape(title));
+    let (code, resp) = notebook_curl_json(auth, "POST", &url, Some(&body))?;
+    if !(200..300).contains(&code) {
+        return Err(format!("CreateNotebook failed (HTTP {code}): {resp}"));
+    }
+    let mut parser = JsonParser::new(&resp);
+    match parser.parse_value()? {
+        Json::Object(obj) => {
+            let name = json_str(&obj, "name");
+            if name.is_empty() {
+                Err(format!("CreateNotebook response missing `name`: {resp}"))
+            } else {
+                Ok(name)
+            }
+        }
+        _ => Err(format!("unexpected CreateNotebook response: {resp}")),
+    }
+}
+
+fn extract_upload_url(headers: &str) -> Option<String> {
+    for line in headers.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("x-goog-upload-url") {
+                let u = v.trim();
+                if !u.is_empty() {
+                    return Some(u.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn upload_markdown_source_once(
+    auth: &NotebookAuth,
+    notebook_name: &str,
+    file_path: &Path,
+    display_name: &str,
+) -> Result<(u16, String), String> {
+    let file_len = fs::metadata(file_path)
+        .map_err(|e| format!("failed to stat {}: {e}", file_path.display()))?
+        .len();
+    let start_url = format!("{NOTEBOOK_UPLOAD_ROOT}/{notebook_name}/sources:upload");
+    let meta_body = format!(
+        "{{\"source\":{{\"displayName\":{}}}}}",
+        json_escape(display_name)
+    );
+
+    let cfg_buf = format!(
+        "header = {}\n\
+         header = {}\n\
+         header = {}\n\
+         header = {}\n\
+         header = {}\n\
+         header = {}\n\
+         header = {}\n\
+         data-raw = {}\n",
+        curl_config_escape(&format!("Authorization: Bearer {}", auth.access_token)),
+        curl_config_escape(&format!("x-goog-user-project: {}", auth.project_id)),
+        curl_config_escape("X-Goog-Upload-Protocol: resumable"),
+        curl_config_escape("X-Goog-Upload-Command: start"),
+        curl_config_escape(&format!("X-Goog-Upload-Header-Content-Length: {file_len}")),
+        curl_config_escape("X-Goog-Upload-Header-Content-Type: text/markdown"),
+        curl_config_escape("Content-Type: application/json"),
+        curl_config_escape(&meta_body),
+    );
+
+    let mut child = Command::new("curl")
+        .args([
+            "-sS",
+            "-D",
+            "-",
+            "-X",
+            "POST",
+            "-w",
+            "\n%{http_code}",
+            "-K",
+            "-",
+            &start_url,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn curl (resumable start): {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(cfg_buf.as_bytes())
+            .map_err(|e| format!("failed to write curl config: {e}"))?;
+    }
+    let start_out = child
+        .wait_with_output()
+        .map_err(|e| format!("curl wait failed: {e}"))?;
+    if !start_out.status.success() {
+        let stderr = String::from_utf8_lossy(&start_out.stderr);
+        return Err(format!("UploadSource start failed: {stderr}"));
+    }
+
+    let raw_start = String::from_utf8_lossy(&start_out.stdout);
+    let (headers_and_body, code_str) = raw_start
+        .rsplit_once('\n')
+        .ok_or("malformed curl output on resumable start")?;
+    let start_code = code_str
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| format!("invalid HTTP status on start: {code_str}"))?;
+    if !(200..300).contains(&start_code) {
+        return Ok((start_code, headers_and_body.to_string()));
+    }
+
+    let upload_url = extract_upload_url(headers_and_body)
+        .ok_or_else(|| format!("missing X-Goog-Upload-URL header: {headers_and_body}"))?;
+
+    // Step 2: send file bytes directly to upload_url (no Authorization header per spec)
+    let upload_arg = format!("@{}", file_path.display());
+    let put_out = Command::new("curl")
+        .args([
+            "-sS",
+            "-X",
+            "POST",
+            "-H",
+            "X-Goog-Upload-Command: upload, finalize",
+            "-H",
+            "X-Goog-Upload-Offset: 0",
+            "--data-binary",
+            &upload_arg,
+            "-w",
+            "\n%{http_code}",
+            &upload_url,
+        ])
+        .output()
+        .map_err(|e| format!("failed to spawn curl (resumable finalize): {e}"))?;
+    if !put_out.status.success() {
+        let stderr = String::from_utf8_lossy(&put_out.stderr);
+        return Err(format!("UploadSource finalize failed: {stderr}"));
+    }
+
+    let raw_put = String::from_utf8_lossy(&put_out.stdout);
+    let (resp_body, put_code_str) = raw_put
+        .rsplit_once('\n')
+        .ok_or("malformed curl output on resumable finalize")?;
+    let put_code = put_code_str
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| format!("invalid HTTP status on finalize: {put_code_str}"))?;
+    Ok((put_code, resp_body.to_string()))
+}
+
+fn upload_markdown_source(
+    auth: &NotebookAuth,
+    notebook_name: &str,
+    file_path: &Path,
+    display_name: &str,
+) -> Result<String, String> {
+    let mut delay_secs = 4u64;
+    for attempt in 1..=4 {
+        let (code, resp) =
+            upload_markdown_source_once(auth, notebook_name, file_path, display_name)?;
+        if (200..300).contains(&code) {
+            let mut parser = JsonParser::new(&resp);
+            if let Json::Object(obj) = parser.parse_value()? {
+                if let Some(Json::Object(src_obj)) = obj.get("source") {
+                    let name = json_str(src_obj, "name");
+                    if !name.is_empty() {
+                        return Ok(name);
+                    }
+                }
+                let name = json_str(&obj, "name");
+                if !name.is_empty() {
+                    return Ok(name);
+                }
+            }
+            return Err(format!("UploadSource response missing source name: {resp}"));
+        }
+        if code == 429 && attempt < 4 {
+            eprintln!(
+                "  [429] rate-limited uploading {display_name}; retrying in {delay_secs}s..."
+            );
+            thread::sleep(Duration::from_secs(delay_secs));
+            delay_secs *= 2;
+            continue;
+        }
+        return Err(format!(
+            "UploadSource failed for {display_name} (HTTP {code}): {resp}"
+        ));
+    }
+    Err(format!("UploadSource exhausted retries for {display_name}"))
+}
+
+fn wait_for_sources_active(
+    auth: &NotebookAuth,
+    sources: &[(String, String)],
+    timeout_secs: u64,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut pending: Vec<(String, String)> = sources.to_vec();
+    let mut failed: Vec<String> = Vec::new();
+    let mut delay = Duration::from_secs(2);
+
+    while !pending.is_empty() {
+        if Instant::now() >= deadline {
+            let names: Vec<&str> = pending.iter().map(|(_, d)| d.as_str()).collect();
+            return Err(format!(
+                "timed out waiting for sources to become ACTIVE: {}",
+                names.join(", ")
+            ));
+        }
+
+        let mut next_pending = Vec::new();
+        for (src_name, display_name) in pending {
+            let url = format!("{NOTEBOOK_API_ROOT}/{src_name}");
+            let (code, resp) = notebook_curl_json(auth, "GET", &url, None)?;
+            if !(200..300).contains(&code) {
+                return Err(format!(
+                    "GetSource failed for {display_name} (HTTP {code}): {resp}"
+                ));
+            }
+            let mut parser = JsonParser::new(&resp);
+            let state = match parser.parse_value()? {
+                Json::Object(obj) => {
+                    let st = json_str(&obj, "state");
+                    if st == "FAILED" {
+                        let err_msg = match obj.get("error") {
+                            Some(Json::Object(eobj)) => json_str(eobj, "message"),
+                            _ => String::new(),
+                        };
+                        failed.push(format!("{display_name}: {err_msg}"));
+                    }
+                    st
+                }
+                _ => String::new(),
+            };
+            if state != "ACTIVE" && state != "FAILED" {
+                next_pending.push((src_name, display_name));
+            }
+        }
+        pending = next_pending;
+        if !pending.is_empty() {
+            thread::sleep(delay);
+            delay = (delay * 3 / 2).min(Duration::from_secs(10));
+        }
+    }
+
+    if !failed.is_empty() {
+        return Err(format!(
+            "one or more Gemini Notebook sources failed ingestion: {}",
+            failed.join("; ")
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Compression helper
 // ---------------------------------------------------------------------------
 
-fn compress_output(md_path: &Path, mode: CompressMode) -> Result<Option<PathBuf>, String> {
+fn compress_paths(
+    base_out: &Path,
+    files: &[PathBuf],
+    mode: CompressMode,
+) -> Result<Option<PathBuf>, String> {
     match mode {
         CompressMode::None => Ok(None),
         CompressMode::Zip => {
-            let zip_path = PathBuf::from(format!("{}.zip", md_path.display()));
+            let zip_path = PathBuf::from(format!("{}.zip", base_out.display()));
             if zip_path.exists() {
                 let _ = fs::remove_file(&zip_path);
             }
-            let status = Command::new("zip")
-                .args(["-9", "-q", "-j"])
-                .arg(&zip_path)
-                .arg(md_path)
+            let mut cmd = Command::new("zip");
+            cmd.args(["-9", "-q", "-j"]).arg(&zip_path);
+            for f in files {
+                cmd.arg(f);
+            }
+            let status = cmd
                 .status()
                 .map_err(|e| format!("failed to run `zip` (install `zip` package): {e}"))?;
             if !status.success() {
@@ -963,10 +1803,13 @@ fn compress_output(md_path: &Path, mode: CompressMode) -> Result<Option<PathBuf>
             Ok(Some(zip_path))
         }
         CompressMode::Xz => {
-            let xz_path = PathBuf::from(format!("{}.xz", md_path.display()));
+            if files.len() != 1 {
+                return Err("--compress xz supports single-file output; use --zip with --max-words".to_string());
+            }
+            let xz_path = PathBuf::from(format!("{}.xz", files[0].display()));
             let status = Command::new("xz")
                 .args(["-k", "-f", "-6"])
-                .arg(md_path)
+                .arg(&files[0])
                 .status()
                 .map_err(|e| format!("failed to run `xz`: {e}"))?;
             if !status.success() {
@@ -975,10 +1818,13 @@ fn compress_output(md_path: &Path, mode: CompressMode) -> Result<Option<PathBuf>
             Ok(Some(xz_path))
         }
         CompressMode::Gz => {
-            let gz_path = PathBuf::from(format!("{}.gz", md_path.display()));
+            if files.len() != 1 {
+                return Err("--compress gz supports single-file output; use --zip with --max-words".to_string());
+            }
+            let gz_path = PathBuf::from(format!("{}.gz", files[0].display()));
             let status = Command::new("gzip")
                 .args(["-k", "-f", "-9"])
-                .arg(md_path)
+                .arg(&files[0])
                 .status()
                 .map_err(|e| format!("failed to run `gzip`: {e}"))?;
             if !status.success() {
@@ -992,56 +1838,6 @@ fn compress_output(md_path: &Path, mode: CompressMode) -> Result<Option<PathBuf>
 // ---------------------------------------------------------------------------
 // Main pipeline
 // ---------------------------------------------------------------------------
-
-fn collect_repo_archive(repo: &RepoInfo, repo_dir: &Path, exclude_locks: bool) -> RepoArchive {
-    let mut files = Vec::new();
-    let mut skipped = 0usize;
-    let mut total_bytes = 0usize;
-    match collect_repo_files(
-        repo_dir,
-        repo_dir,
-        exclude_locks,
-        &mut files,
-        &mut skipped,
-        &mut total_bytes,
-    ) {
-        Ok(()) => RepoArchive {
-            info: repo.clone(),
-            status: Ok(()),
-            files,
-            skipped,
-            total_bytes,
-        },
-        Err(e) => {
-            let err = e.to_string();
-            eprintln!("  [FAILED] {}: {}", repo.name, err);
-            RepoArchive {
-                info: repo.clone(),
-                status: Err(err),
-                files: Vec::new(),
-                skipped: 0,
-                total_bytes: 0,
-            }
-        }
-    }
-}
-
-fn check_archive_complete(archives: &[RepoArchive]) -> Result<(), String> {
-    let failed: Vec<&str> = archives
-        .iter()
-        .filter(|a| a.status.is_err())
-        .map(|a| a.info.name.as_str())
-        .collect();
-    if !failed.is_empty() {
-        return Err(format!(
-            "{} of {} repositories failed to sync/export ({}); aborting to prevent publishing an incomplete archive",
-            failed.len(),
-            archives.len(),
-            failed.join(", ")
-        ));
-    }
-    Ok(())
-}
 
 fn main() {
     if let Err(e) = run() {
@@ -1111,122 +1907,191 @@ fn run() -> Result<(), String> {
     let total_raw_bytes: usize = archives.iter().map(|a| a.total_bytes).sum();
     let generated_at = utc_now_rfc3339();
 
-    let file = File::create(&cfg.out_path)
-        .map_err(|e| format!("failed to create {}: {e}", cfg.out_path.display()))?;
-    let mut out = BufWriter::with_capacity(1024 * 1024, file);
+    let produced_files: Vec<(PathBuf, String)>;
 
-    writeln!(
-        out,
-        "# {} All Public Repositories — Combined Text Archive\n",
-        cfg.user
-    )
-    .and_then(|_| {
-        writeln!(out, "- **GitHub Account**: `https://github.com/{}`", cfg.user)?;
-        writeln!(out, "- **Generated At**: {generated_at}")?;
-        writeln!(
-            out,
-            "- **Public Repositories**: {} (Failed: {failed_count})",
-            archives.len()
-        )?;
-        writeln!(out, "- **Total Text Files**: {total_files}")?;
-        writeln!(out, "- **Skipped Non-Text / Excluded Files**: {total_skipped}")?;
-        writeln!(
-            out,
-            "- **Total Raw Text Size**: {:.2} MiB ({total_raw_bytes} bytes)\n",
-            total_raw_bytes as f64 / (1024.0 * 1024.0)
-        )?;
-        writeln!(out, "## Repository Index\n")?;
-        writeln!(
-            out,
-            "| Repository | Branch | Fork | Text Files | Skipped | Text Size (KiB) | Description |"
-        )?;
-        writeln!(out, "| :--- | :--- | :--- | ---: | ---: | ---: | :--- |")?;
-        for a in &archives {
-            let desc = a
-                .info
-                .description
-                .replace('|', "\\|")
-                .replace(['\r', '\n'], " ");
-            let fork_str = if a.info.fork { "Yes" } else { "No" };
-            writeln!(
-                out,
-                "| `{}` | `{}` | {} | {} | {} | {:.1} | {} |",
-                a.info.name,
-                a.info.default_branch,
-                fork_str,
-                a.files.len(),
-                a.skipped,
-                a.total_bytes as f64 / 1024.0,
-                desc.trim()
-            )?;
+    if let Some(max_words) = cfg.max_words {
+        let chunks = write_chunked_markdown(&cfg, &archives, &generated_at, max_words)?;
+        println!(
+            "Summary:    {} repos ({} failed), {} text files, {} skipped, {} chunk(s) (<= {} words/part)",
+            archives.len(),
+            failed_count,
+            total_files,
+            total_skipped,
+            chunks.len(),
+            max_words
+        );
+        for c in &chunks {
+            println!(
+                "Chunk:      {} ({} words, {:.2} MiB, {} repos)",
+                c.path.display(),
+                c.word_count,
+                c.byte_len as f64 / (1024.0 * 1024.0),
+                c.repos.len()
+            );
         }
-        writeln!(out)?;
+        produced_files = chunks
+            .into_iter()
+            .map(|c| (c.path, c.display_name))
+            .collect();
+    } else {
+        let file = File::create(&cfg.out_path)
+            .map_err(|e| format!("failed to create {}: {e}", cfg.out_path.display()))?;
+        let mut out = BufWriter::with_capacity(1024 * 1024, file);
 
-        for a in &archives {
-            writeln!(out, "## Repository: {}\n", a.info.name)?;
-            writeln!(out, "- **URL**: {}", a.info.html_url)?;
-            writeln!(out, "- **Default Branch**: `{}`", a.info.default_branch)?;
+        writeln!(
+            out,
+            "# {} All Public Repositories — Combined Text Archive\n",
+            cfg.user
+        )
+        .and_then(|_| {
+            writeln!(out, "- **GitHub Account**: `https://github.com/{}`", cfg.user)?;
+            writeln!(out, "- **Generated At**: {generated_at}")?;
             writeln!(
                 out,
-                "- **Fork**: {}",
-                if a.info.fork { "Yes" } else { "No" }
+                "- **Public Repositories**: {} (Failed: {failed_count})",
+                archives.len()
             )?;
-            if !a.info.description.is_empty() {
-                writeln!(out, "- **Description**: {}", a.info.description)?;
-            }
+            writeln!(out, "- **Total Text Files**: {total_files}")?;
+            writeln!(out, "- **Skipped Non-Text / Excluded Files**: {total_skipped}")?;
             writeln!(
                 out,
-                "- **Text Files Included**: {} (Skipped: {})\n",
-                a.files.len(),
-                a.skipped
+                "- **Total Raw Text Size**: {:.2} MiB ({total_raw_bytes} bytes)\n",
+                total_raw_bytes as f64 / (1024.0 * 1024.0)
             )?;
-
-            if let Err(ref err) = a.status {
-                writeln!(out, "> Error: {err}\n")?;
-                continue;
+            writeln!(out, "## Repository Index\n")?;
+            writeln!(
+                out,
+                "| Repository | Branch | Fork | Text Files | Skipped | Text Size (KiB) | Description |"
+            )?;
+            writeln!(out, "| :--- | :--- | :--- | ---: | ---: | ---: | :--- |")?;
+            for a in &archives {
+                let desc = a
+                    .info
+                    .description
+                    .replace('|', "\\|")
+                    .replace(['\r', '\n'], " ");
+                let fork_str = if a.info.fork { "Yes" } else { "No" };
+                writeln!(
+                    out,
+                    "| `{}` | `{}` | {} | {} | {} | {:.1} | {} |",
+                    a.info.name,
+                    a.info.default_branch,
+                    fork_str,
+                    a.files.len(),
+                    a.skipped,
+                    a.total_bytes as f64 / 1024.0,
+                    desc.trim()
+                )?;
             }
+            writeln!(out)?;
 
-            for f in &a.files {
-                let fence = choose_fence(&f.content);
-                writeln!(out, "### `{}/{}`\n", a.info.name, f.rel_path)?;
-                writeln!(out, "{fence}{}", f.lang)?;
-                out.write_all(f.content.as_bytes())?;
-                if !f.content.is_empty() && !f.content.ends_with('\n') {
-                    writeln!(out)?;
+            for a in &archives {
+                writeln!(out, "## Repository: {}\n", a.info.name)?;
+                writeln!(out, "- **URL**: {}", a.info.html_url)?;
+                writeln!(out, "- **Default Branch**: `{}`", a.info.default_branch)?;
+                writeln!(
+                    out,
+                    "- **Fork**: {}",
+                    if a.info.fork { "Yes" } else { "No" }
+                )?;
+                if !a.info.description.is_empty() {
+                    writeln!(out, "- **Description**: {}", a.info.description)?;
                 }
-                writeln!(out, "{fence}\n")?;
+                writeln!(
+                    out,
+                    "- **Text Files Included**: {} (Skipped: {})\n",
+                    a.files.len(),
+                    a.skipped
+                )?;
+
+                for f in &a.files {
+                    let block =
+                        render_file_block(&a.info.name, &f.rel_path, &f.lang, &f.content);
+                    out.write_all(block.as_bytes())?;
+                }
             }
-        }
-        out.flush()
-    })
-    .map_err(|e| format!("failed to write Markdown: {e}"))?;
+            out.flush()
+        })
+        .map_err(|e| format!("failed to write Markdown: {e}"))?;
 
-    let md_size = fs::metadata(&cfg.out_path)
-        .map_err(|e| e.to_string())?
-        .len();
-    let md_sha = sha256_file(&cfg.out_path).map_err(|e| e.to_string())?;
+        let md_size = fs::metadata(&cfg.out_path)
+            .map_err(|e| e.to_string())?
+            .len();
+        let md_sha = sha256_file(&cfg.out_path).map_err(|e| e.to_string())?;
 
-    println!("Output MD:  {}", cfg.out_path.display());
-    println!(
-        "MD Size:    {:.2} MiB ({md_size} bytes)",
-        md_size as f64 / (1024.0 * 1024.0)
-    );
-    println!("MD SHA-256: {md_sha}");
-    println!(
-        "Summary:    {} repos ({} failed), {} text files, {} skipped",
-        archives.len(),
-        failed_count,
-        total_files,
-        total_skipped
-    );
+        println!("Output MD:  {}", cfg.out_path.display());
+        println!(
+            "MD Size:    {:.2} MiB ({md_size} bytes)",
+            md_size as f64 / (1024.0 * 1024.0)
+        );
+        println!("MD SHA-256: {md_sha}");
+        println!(
+            "Summary:    {} repos ({} failed), {} text files, {} skipped",
+            archives.len(),
+            failed_count,
+            total_files,
+            total_skipped
+        );
 
-    if let Some(comp_path) = compress_output(&cfg.out_path, cfg.compress)? {
+        let display_name = cfg
+            .out_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("archive.md")
+            .to_string();
+        produced_files = vec![(cfg.out_path.clone(), display_name)];
+    }
+
+    let paths_only: Vec<PathBuf> = produced_files.iter().map(|(p, _)| p.clone()).collect();
+    if let Some(comp_path) = compress_paths(&cfg.out_path, &paths_only, cfg.compress)? {
         let comp_size = fs::metadata(&comp_path).map_err(|e| e.to_string())?.len();
         println!("Compressed: {}", comp_path.display());
         println!(
             "Comp Size:  {:.2} MiB ({comp_size} bytes)",
             comp_size as f64 / (1024.0 * 1024.0)
         );
+    }
+
+    if cfg.upload_notebook {
+        let auth = resolve_notebook_auth()?;
+        let notebook_name = match cfg.notebook_id {
+            Some(ref id) => normalize_notebook_name(id),
+            None => {
+                let title = cfg
+                    .notebook_title
+                    .clone()
+                    .unwrap_or_else(|| format!("{} Public Repos {}", cfg.user, utc_today_ymd()));
+                eprintln!("Creating Gemini Notebook \"{title}\"...");
+                create_notebook(&auth, &title)?
+            }
+        };
+        println!("Notebook:   {notebook_name}");
+
+        let throttle = produced_files.len() >= 18;
+        let mut uploaded: Vec<(String, String)> = Vec::with_capacity(produced_files.len());
+        for (idx, (path, display_name)) in produced_files.iter().enumerate() {
+            if idx > 0 && throttle {
+                thread::sleep(Duration::from_millis(3_200));
+            }
+            eprintln!(
+                "Uploading [{}/{}] {}...",
+                idx + 1,
+                produced_files.len(),
+                display_name
+            );
+            let src_name = upload_markdown_source(&auth, &notebook_name, path, display_name)?;
+            uploaded.push((src_name, display_name.clone()));
+        }
+
+        if cfg.wait_active {
+            eprintln!("Waiting for {} source(s) to become ACTIVE...", uploaded.len());
+            wait_for_sources_active(&auth, &uploaded, 300)?;
+        }
+
+        let short_id = notebook_name
+            .strip_prefix("notebooks/")
+            .unwrap_or(&notebook_name);
+        println!("Notebook URL: https://notebook.google.com/notebook/{short_id}");
     }
 
     Ok(())
@@ -1318,5 +2183,134 @@ mod tests {
             h.finalize_hex(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn chunk_split_respects_word_budget_and_splits_oversized_file() {
+        let mut big_lines = String::new();
+        for i in 0..300 {
+            big_lines.push_str(&format!("line{i} alpha beta gamma delta epsilon\n"));
+        }
+        let archives = vec![
+            RepoArchive {
+                info: sample_repo("repo-a"),
+                status: Ok(()),
+                files: vec![TextFileEntry {
+                    rel_path: "big.txt".to_string(),
+                    lang: "text".to_string(),
+                    content: big_lines,
+                }],
+                skipped: 0,
+                total_bytes: 0,
+            },
+            RepoArchive {
+                info: sample_repo("repo-b"),
+                status: Ok(()),
+                files: vec![TextFileEntry {
+                    rel_path: "small.rs".to_string(),
+                    lang: "rust".to_string(),
+                    content: "fn main() { println!(\"hi\"); }\n".to_string(),
+                }],
+                skipped: 0,
+                total_bytes: 0,
+            },
+        ];
+        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+            .expect("chunk documents should fit within cap");
+        assert!(docs.len() >= 2);
+        for d in &docs {
+            assert!(
+                d.word_count <= 1_000,
+                "chunk exceeded cap including header: {} words",
+                d.word_count
+            );
+        }
+        let combined: String = docs.iter().map(|d| d.full_text.as_str()).collect();
+        assert!(combined.contains("repo-a/big.txt (part 1)"));
+        assert!(combined.contains("repo-b/small.rs"));
+    }
+
+    #[test]
+    fn chunk_split_enforces_cap_on_long_single_line() {
+        let long_line = (0..1_500)
+            .map(|i| format!("tok{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let archives = vec![RepoArchive {
+            info: sample_repo("repo-longline"),
+            status: Ok(()),
+            files: vec![TextFileEntry {
+                rel_path: "minified.js".to_string(),
+                lang: "javascript".to_string(),
+                content: long_line,
+            }],
+            skipped: 0,
+            total_bytes: 0,
+        }];
+        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+            .expect("long single line should split within cap");
+        assert!(docs.len() >= 2);
+        for d in &docs {
+            assert!(
+                d.word_count <= 1_000,
+                "long-line chunk exceeded cap: {} words",
+                d.word_count
+            );
+        }
+    }
+
+    #[test]
+    fn chunk_split_bounds_header_for_many_small_repos() {
+        let archives: Vec<RepoArchive> = (0..500)
+            .map(|i| RepoArchive {
+                info: sample_repo(&format!("mini-repo-{i:04}")),
+                status: Ok(()),
+                files: vec![TextFileEntry {
+                    rel_path: "README.md".to_string(),
+                    lang: "markdown".to_string(),
+                    content: "hello world test\n".to_string(),
+                }],
+                skipped: 0,
+                total_bytes: 0,
+            })
+            .collect();
+        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+            .expect("many small repos should stay within cap");
+        assert!(!docs.is_empty());
+        let mut saw_bounded = false;
+        for d in &docs {
+            assert!(
+                d.word_count <= 1_000,
+                "many-repos chunk exceeded cap: {} words",
+                d.word_count
+            );
+            if d.full_text.contains(" more)") {
+                saw_bounded = true;
+            }
+        }
+        assert!(saw_bounded, "expected bounded repo list marker in header");
+    }
+
+    #[test]
+    fn extract_upload_url_is_case_insensitive() {
+        let headers = "HTTP/2 200\r\nX-Goog-Upload-Status: active\r\nx-goog-upload-url: https://notebook.googleapis.com/upload/v1/abc?id=1\r\n\r\n";
+        assert_eq!(
+            extract_upload_url(headers).as_deref(),
+            Some("https://notebook.googleapis.com/upload/v1/abc?id=1")
+        );
+    }
+
+    #[test]
+    fn normalize_notebook_name_handles_both_forms() {
+        assert_eq!(normalize_notebook_name("abc-123"), "notebooks/abc-123");
+        assert_eq!(
+            normalize_notebook_name("notebooks/abc-123/"),
+            "notebooks/abc-123"
+        );
+    }
+
+    #[test]
+    fn json_escape_handles_special_chars() {
+        assert_eq!(json_escape("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
     }
 }
