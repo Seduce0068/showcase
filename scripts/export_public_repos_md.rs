@@ -37,6 +37,7 @@ const DEFAULT_USER_AGENT: &str = "export-public-repos-md/1.1";
 const NOTEBOOK_API_ROOT: &str = "https://notebook.googleapis.com/v1";
 const NOTEBOOK_UPLOAD_ROOT: &str = "https://notebook.googleapis.com/upload/v1";
 const DEFAULT_NOTEBOOK_MAX_WORDS: usize = 400_000;
+const MAX_HEADER_REPOS: usize = 20;
 
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "tiff", "tif",
@@ -916,6 +917,43 @@ fn count_words(s: &str) -> usize {
     s.split_whitespace().count()
 }
 
+fn split_line_by_words(line: &str, max_words: usize) -> Vec<String> {
+    let limit = max_words.max(1);
+    if count_words(line) <= limit {
+        return vec![line.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut count = 0usize;
+    for tok in line.split_whitespace() {
+        if count == limit {
+            buf.push('\n');
+            out.push(std::mem::take(&mut buf));
+            count = 0;
+        }
+        if count > 0 {
+            buf.push(' ');
+        }
+        buf.push_str(tok);
+        count += 1;
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+        out.push(buf);
+    }
+    out
+}
+
+fn format_repo_list_bounded(repos: &[String]) -> String {
+    if repos.len() <= MAX_HEADER_REPOS {
+        repos.join(", ")
+    } else {
+        let shown = repos[..MAX_HEADER_REPOS].join(", ");
+        let remaining = repos.len() - MAX_HEADER_REPOS;
+        format!("{shown} (+{remaining} more)")
+    }
+}
+
 fn render_file_block(repo_name: &str, rel_path: &str, lang: &str, content: &str) -> String {
     let fence = choose_fence(content);
     let mut s = String::with_capacity(content.len() + rel_path.len() + 64);
@@ -939,11 +977,16 @@ fn render_file_block(repo_name: &str, rel_path: &str, lang: &str, content: &str)
 struct BuiltChunk {
     repos: Vec<String>,
     body: String,
+}
+
+struct RenderedChunkDoc {
+    repos: Vec<String>,
+    full_text: String,
     word_count: usize,
 }
 
 fn build_chunks_by_words(archives: &[RepoArchive], max_words: usize) -> Vec<BuiltChunk> {
-    // Reserve modest headroom for each part's header so total words stay <= max_words
+    // Bounded header (<= 20 repo names + fixed metadata) is always well under 120 words.
     let header_reserve = 250usize.min(max_words / 5);
     let budget = max_words.saturating_sub(header_reserve).max(1);
 
@@ -960,7 +1003,6 @@ fn build_chunks_by_words(archives: &[RepoArchive], max_words: usize) -> Vec<Buil
             chunks.push(BuiltChunk {
                 repos: cur_repos.iter().cloned().collect(),
                 body: std::mem::take(cur_body),
-                word_count: *cur_words,
             });
             *cur_words = 0;
             cur_repos.clear();
@@ -1011,40 +1053,46 @@ fn build_chunks_by_words(archives: &[RepoArchive], max_words: usize) -> Vec<Buil
             let block_words = count_words(&block);
 
             if block_words <= budget {
+                let cont = format!("## Repository: {} (continued)\n\n", a.info.name);
+                let cont_words = count_words(&cont);
                 if cur_words + block_words > budget && !cur_body.is_empty() {
                     flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
-                    let cont = format!("## Repository: {} (continued)\n\n", a.info.name);
-                    cur_words += count_words(&cont);
-                    cur_body.push_str(&cont);
+                    if cont_words + block_words <= budget {
+                        cur_words += cont_words;
+                        cur_body.push_str(&cont);
+                    }
                 }
                 cur_body.push_str(&block);
                 cur_words += block_words;
                 cur_repos.insert(a.info.name.clone());
             } else {
-                // Single file exceeds budget: split cleanly on line boundaries
+                // Single file exceeds budget: split on line boundaries, and split overlong single lines by words
                 let mut part_idx = 1usize;
                 let mut seg = String::new();
                 let mut seg_words = 0usize;
-                let file_budget = budget.saturating_sub(32).max(1);
+                let file_budget = budget.saturating_sub(64).max(1);
 
-                for line in f.content.split_inclusive('\n') {
-                    let lw = count_words(line);
-                    if seg_words + lw > file_budget && !seg.is_empty() {
-                        let sub_rel = format!("{} (part {})", f.rel_path, part_idx);
-                        let sub_block = render_file_block(&a.info.name, &sub_rel, &f.lang, &seg);
-                        let sub_words = count_words(&sub_block);
-                        if cur_words + sub_words > budget && !cur_body.is_empty() {
-                            flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+                for raw_line in f.content.split_inclusive('\n') {
+                    for line_piece in split_line_by_words(raw_line, file_budget) {
+                        let lw = count_words(&line_piece);
+                        if seg_words + lw > file_budget && !seg.is_empty() {
+                            let sub_rel = format!("{} (part {})", f.rel_path, part_idx);
+                            let sub_block =
+                                render_file_block(&a.info.name, &sub_rel, &f.lang, &seg);
+                            let sub_words = count_words(&sub_block);
+                            if cur_words + sub_words > budget && !cur_body.is_empty() {
+                                flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
+                            }
+                            cur_body.push_str(&sub_block);
+                            cur_words += sub_words;
+                            cur_repos.insert(a.info.name.clone());
+                            seg.clear();
+                            seg_words = 0;
+                            part_idx += 1;
                         }
-                        cur_body.push_str(&sub_block);
-                        cur_words += sub_words;
-                        cur_repos.insert(a.info.name.clone());
-                        seg.clear();
-                        seg_words = 0;
-                        part_idx += 1;
+                        seg.push_str(&line_piece);
+                        seg_words += lw;
                     }
-                    seg.push_str(line);
-                    seg_words += lw;
                 }
                 if !seg.is_empty() {
                     let sub_rel = format!("{} (part {})", f.rel_path, part_idx);
@@ -1063,6 +1111,44 @@ fn build_chunks_by_words(archives: &[RepoArchive], max_words: usize) -> Vec<Buil
 
     flush(&mut chunks, &mut cur_body, &mut cur_words, &mut cur_repos);
     chunks
+}
+
+fn build_chunk_documents(
+    user: &str,
+    archives: &[RepoArchive],
+    generated_at: &str,
+    max_words: usize,
+) -> Result<Vec<RenderedChunkDoc>, String> {
+    let built = build_chunks_by_words(archives, max_words);
+    let total = built.len();
+    let mut docs = Vec::with_capacity(total);
+
+    for (i, chunk) in built.into_iter().enumerate() {
+        let part_num = i + 1;
+        let repo_summary = format_repo_list_bounded(&chunk.repos);
+        let header = format!(
+            "# {user} Public Repositories Archive (Part {part_num}/{total})\n\n\
+             - **GitHub Account**: `https://github.com/{user}`\n\
+             - **Generated At**: {generated_at}\n\
+             - **Repositories in Part ({})**: {repo_summary}\n\n",
+            chunk.repos.len()
+        );
+        let mut full_text = String::with_capacity(header.len() + chunk.body.len());
+        full_text.push_str(&header);
+        full_text.push_str(&chunk.body);
+        let total_words = count_words(&full_text);
+        if total_words > max_words {
+            return Err(format!(
+                "internal word cap violation on part {part_num}/{total}: {total_words} > {max_words}"
+            ));
+        }
+        docs.push(RenderedChunkDoc {
+            repos: chunk.repos,
+            full_text,
+            word_count: total_words,
+        });
+    }
+    Ok(docs)
 }
 
 fn part_output_path(base: &Path, idx: usize, total: usize) -> PathBuf {
@@ -1085,11 +1171,11 @@ fn write_chunked_markdown(
     generated_at: &str,
     max_words: usize,
 ) -> Result<Vec<ChunkOutput>, String> {
-    let built = build_chunks_by_words(archives, max_words);
-    let total = built.len();
+    let docs = build_chunk_documents(&cfg.user, archives, generated_at, max_words)?;
+    let total = docs.len();
     let mut outputs = Vec::with_capacity(total);
 
-    for (i, chunk) in built.into_iter().enumerate() {
+    for (i, doc) in docs.into_iter().enumerate() {
         let part_num = i + 1;
         let path = part_output_path(&cfg.out_path, part_num, total);
         let display_name = path
@@ -1098,24 +1184,10 @@ fn write_chunked_markdown(
             .unwrap_or("archive.md")
             .to_string();
 
-        let header = format!(
-            "# {} Public Repositories Archive (Part {}/{})\n\n\
-             - **GitHub Account**: `https://github.com/{}`\n\
-             - **Generated At**: {generated_at}\n\
-             - **Repositories in Part**: {}\n\n",
-            cfg.user,
-            part_num,
-            total,
-            cfg.user,
-            chunk.repos.join(", ")
-        );
-        let total_words = count_words(&header) + chunk.word_count;
-
         let file = File::create(&path)
             .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
         let mut out = BufWriter::with_capacity(1024 * 1024, file);
-        out.write_all(header.as_bytes())
-            .and_then(|_| out.write_all(chunk.body.as_bytes()))
+        out.write_all(doc.full_text.as_bytes())
             .and_then(|_| out.flush())
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
 
@@ -1123,9 +1195,9 @@ fn write_chunked_markdown(
         outputs.push(ChunkOutput {
             path,
             display_name,
-            word_count: total_words,
+            word_count: doc.word_count,
             byte_len,
-            repos: chunk.repos,
+            repos: doc.repos,
         });
     }
     Ok(outputs)
@@ -1449,7 +1521,7 @@ fn notebook_curl_json(
 
 fn create_notebook(auth: &NotebookAuth, title: &str) -> Result<String, String> {
     let url = format!("{NOTEBOOK_API_ROOT}/notebooks");
-    let body = format!("{{\"display_name\":{}}}", json_escape(title));
+    let body = format!("{{\"displayName\":{}}}", json_escape(title));
     let (code, resp) = notebook_curl_json(auth, "POST", &url, Some(&body))?;
     if !(200..300).contains(&code) {
         return Err(format!("CreateNotebook failed (HTTP {code}): {resp}"));
@@ -2143,18 +2215,80 @@ mod tests {
                 total_bytes: 0,
             },
         ];
-        let chunks = build_chunks_by_words(&archives, 1_000);
-        assert!(chunks.len() >= 2);
-        for c in &chunks {
+        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+            .expect("chunk documents should fit within cap");
+        assert!(docs.len() >= 2);
+        for d in &docs {
             assert!(
-                c.word_count <= 1_000,
-                "chunk exceeded budget: {} words",
-                c.word_count
+                d.word_count <= 1_000,
+                "chunk exceeded cap including header: {} words",
+                d.word_count
             );
         }
-        let combined: String = chunks.iter().map(|c| c.body.as_str()).collect();
+        let combined: String = docs.iter().map(|d| d.full_text.as_str()).collect();
         assert!(combined.contains("repo-a/big.txt (part 1)"));
         assert!(combined.contains("repo-b/small.rs"));
+    }
+
+    #[test]
+    fn chunk_split_enforces_cap_on_long_single_line() {
+        let long_line = (0..1_500)
+            .map(|i| format!("tok{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let archives = vec![RepoArchive {
+            info: sample_repo("repo-longline"),
+            status: Ok(()),
+            files: vec![TextFileEntry {
+                rel_path: "minified.js".to_string(),
+                lang: "javascript".to_string(),
+                content: long_line,
+            }],
+            skipped: 0,
+            total_bytes: 0,
+        }];
+        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+            .expect("long single line should split within cap");
+        assert!(docs.len() >= 2);
+        for d in &docs {
+            assert!(
+                d.word_count <= 1_000,
+                "long-line chunk exceeded cap: {} words",
+                d.word_count
+            );
+        }
+    }
+
+    #[test]
+    fn chunk_split_bounds_header_for_many_small_repos() {
+        let archives: Vec<RepoArchive> = (0..500)
+            .map(|i| RepoArchive {
+                info: sample_repo(&format!("mini-repo-{i:04}")),
+                status: Ok(()),
+                files: vec![TextFileEntry {
+                    rel_path: "README.md".to_string(),
+                    lang: "markdown".to_string(),
+                    content: "hello world test\n".to_string(),
+                }],
+                skipped: 0,
+                total_bytes: 0,
+            })
+            .collect();
+        let docs = build_chunk_documents("example", &archives, "2026-12-23T00:00:00Z", 1_000)
+            .expect("many small repos should stay within cap");
+        assert!(!docs.is_empty());
+        let mut saw_bounded = false;
+        for d in &docs {
+            assert!(
+                d.word_count <= 1_000,
+                "many-repos chunk exceeded cap: {} words",
+                d.word_count
+            );
+            if d.full_text.contains(" more)") {
+                saw_bounded = true;
+            }
+        }
+        assert!(saw_bounded, "expected bounded repo list marker in header");
     }
 
     #[test]
