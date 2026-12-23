@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terms of Service — Personal Notebook Sync</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", sans-serif;
+      line-height: 1.65;
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem;
+    }
+    header { margin-bottom: 2rem; border-bottom: 1px solid #8884; padding-bottom: 1rem; }
+    h1 { margin: 0 0 0.4rem; font-size: 1.75rem; }
+    h2 { margin-top: 2rem; font-size: 1.2rem; }
+    p, li { font-size: 0.96rem; }
+    .meta { opacity: 0.78; font-size: 0.9rem; margin: 0; }
+    footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #8884; font-size: 0.88rem; opacity: 0.8; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Terms of Service</h1>
+    <p class="meta">Personal Notebook Sync (<code>Seduce0068/showcase</code>) · Effective date: December 23, 2026</p>
+  </header>
+
+  <main>
+    <p>
+      These Terms of Service govern your use of <strong>Personal Notebook Sync</strong>
+      (<code>scripts/export_public_repos_md.rs</code> in
+      <a href="https://github.com/Seduce0068/showcase">Seduce0068/showcase</a>), an open-source,
+      local command-line utility for archiving GitHub repositories and optionally uploading them
+      to your own Google Gemini Notebook.
+    </p>
+
+    <h2>1. License</h2>
+    <p>
+      Personal Notebook Sync is provided under the
+      <a href="https://github.com/Seduce0068/showcase/blob/main/LICENSE">GNU Affero General Public License v3.0 (AGPL-3.0)</a>.
+      Your rights to use, modify, and redistribute the software are governed by that license.
+    </p>
+
+    <h2>2. User Responsibilities</h2>
+    <ul>
+      <li>
+        You are responsible for supplying and securing your own credentials (such as
+        <code>GITHUB_TOKEN</code> / <code>gh</code> auth and <code>NOTEBOOK_ACCESS_TOKEN</code> /
+        <code>gcloud</code> ADC) on your own device.
+      </li>
+      <li>
+        You are responsible for complying with the terms of service and acceptable-use policies of
+        GitHub and Google (including the Gemini Notebook API) when running the tool.
+      </li>
+      <li>
+        If you enable <code>--include-private</code> together with <code>--upload-notebook</code>,
+        you are solely responsible for deciding whether to upload private repository contents to
+        your Google account.
+      </li>
+    </ul>
+
+    <h2>3. No Service Guarantee &amp; Disclaimer of Warranties</h2>
+    <p>
+      Personal Notebook Sync is not a hosted SaaS product. It is provided <strong>"AS IS"</strong>,
+      without warranty of any kind, express or implied, including but not limited to
+      merchantability, fitness for a particular purpose, or uninterrupted compatibility with
+      third-party APIs.
+    </p>
+
+    <h2>4. Limitation of Liability</h2>
+    <p>
+      To the maximum extent permitted by applicable law and the AGPL-3.0 license, the maintainer
+      shall not be liable for any direct, indirect, incidental, special, or consequential damages
+      arising out of or related to your use of the software, including data loss, unintended
+      uploads, API quota exhaustion, or credential exposure on your local system.
+    </p>
+
+    <h2>5. Privacy</h2>
+    <p>
+      Data handling is described in the <a href="privacy.html">Privacy Policy</a>.
+    </p>
+
+    <h2>6. Changes &amp; Contact</h2>
+    <p>
+      Updates to these terms will be published on this page with an updated effective date and
+      tracked in the repository's Git history. Questions may be submitted via GitHub Issues at
+      <a href="https://github.com/Seduce0068/showcase/issues">https://github.com/Seduce0068/showcase/issues</a>.
+    </p>
+  </main>
+
+  <footer>
+    <p>
+      <a href="index.html">← Back to Home</a> ·
+      <a href="privacy.html">Privacy Policy</a> ·
+      <a href="https://github.com/Seduce0068/showcase">Seduce0068/showcase</a>
+    </p>
+  </footer>
+</body>
+</html>
