@@ -79,6 +79,7 @@ struct Config {
     out_path: PathBuf,
     cache_dir: PathBuf,
     jobs: usize,
+    include_private: bool,
     no_forks: bool,
     exclude_locks: bool,
     compress: CompressMode,
@@ -99,6 +100,7 @@ struct RepoInfo {
     default_branch: String,
     description: String,
     fork: bool,
+    private: bool,
 }
 
 struct TextFileEntry {
@@ -132,6 +134,7 @@ fn print_usage() {
            --out <PATH>             Output Markdown path (default: ./<user>_all_public_repos.md)\n\
            --cache-dir <DIR>        Shallow-clone cache directory (default: ~/.cache/public-repos-md/<user>)\n\
            --jobs <N>               Parallel clone/fetch workers (default: 8)\n\
+           --include-private        Include private repos owned by --user (requires GITHUB_TOKEN or gh auth token)\n\
            --no-forks               Exclude forked repositories\n\
            --exclude-locks          Exclude lockfiles (Cargo.lock, package-lock.json, etc.)\n\
            --max-words <N>          Split output into <= N-word Markdown parts (auto 400000 with --upload-notebook)\n\
@@ -145,10 +148,15 @@ fn print_usage() {
     );
 }
 
-fn default_cache_dir(user: &str) -> PathBuf {
+fn default_cache_dir(user: &str, include_private: bool) -> PathBuf {
+    let leaf = if include_private {
+        format!("{user}-all")
+    } else {
+        user.to_string()
+    };
     if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
         if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("public-repos-md").join(user);
+            return PathBuf::from(xdg).join("public-repos-md").join(&leaf);
         }
     }
     if let Ok(home) = env::var("HOME") {
@@ -156,10 +164,10 @@ fn default_cache_dir(user: &str) -> PathBuf {
             return PathBuf::from(home)
                 .join(".cache")
                 .join("public-repos-md")
-                .join(user);
+                .join(&leaf);
         }
     }
-    env::temp_dir().join("public-repos-md").join(user)
+    env::temp_dir().join("public-repos-md").join(&leaf)
 }
 
 fn parse_args() -> Result<Config, String> {
@@ -168,6 +176,7 @@ fn parse_args() -> Result<Config, String> {
     let mut out_path: Option<PathBuf> = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut jobs: usize = 8;
+    let mut include_private = false;
     let mut no_forks = false;
     let mut exclude_locks = false;
     let mut compress = CompressMode::None;
@@ -213,6 +222,7 @@ fn parse_args() -> Result<Config, String> {
                 }
                 max_words = Some(n);
             }
+            "--include-private" => include_private = true,
             "--no-forks" => no_forks = true,
             "--exclude-locks" => exclude_locks = true,
             "--zip" => compress = CompressMode::Zip,
@@ -243,20 +253,26 @@ fn parse_args() -> Result<Config, String> {
     }
 
     let out_path = out_path.unwrap_or_else(|| {
-        PathBuf::from(format!("{}_all_public_repos.md", user.to_lowercase()))
+        let suffix = if include_private {
+            "all_repos.md"
+        } else {
+            "all_public_repos.md"
+        };
+        PathBuf::from(format!("{}_{suffix}", user.to_lowercase()))
     });
-    let cache_dir = cache_dir.unwrap_or_else(|| default_cache_dir(&user));
+    let cache_dir = cache_dir.unwrap_or_else(|| default_cache_dir(&user, include_private));
     let user_agent = env::var("USER_AGENT")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
-    let github_token = env::var("GITHUB_TOKEN").ok().filter(|s| !s.is_empty());
+    let github_token = resolve_github_token(include_private)?;
 
     Ok(Config {
         user,
         out_path,
         cache_dir,
         jobs,
+        include_private,
         no_forks,
         exclude_locks,
         compress,
@@ -526,15 +542,87 @@ fn curl_config_escape(value: &str) -> String {
 // GitHub API & git sync
 // ---------------------------------------------------------------------------
 
-fn fetch_public_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
+fn resolve_github_token(include_private: bool) -> Result<Option<String>, String> {
+    if let Ok(tok) = env::var("GITHUB_TOKEN") {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_string()));
+        }
+    }
+    if !include_private {
+        return Ok(None);
+    }
+    if let Ok(out) = Command::new("gh")
+        .args(["auth", "token"])
+        .stdin(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !tok.is_empty() {
+                return Ok(Some(tok));
+            }
+        }
+    }
+    Err(
+        "--include-private requires GITHUB_TOKEN or an authenticated `gh auth token` session"
+            .to_string(),
+    )
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i < input.len() {
+        let b0 = input[i];
+        let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
+        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+fn git_extraheader_value(token: &str) -> String {
+    let creds = format!("x-access-token:{token}");
+    format!("AUTHORIZATION: basic {}", base64_encode(creds.as_bytes()))
+}
+
+fn repo_owned_by(obj: &BTreeMap<String, Json>, expected_user: &str) -> bool {
+    match obj.get("owner") {
+        Some(Json::Object(owner)) => json_str(owner, "login").eq_ignore_ascii_case(expected_user),
+        _ => false,
+    }
+}
+
+fn fetch_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
     let mut repos = Vec::new();
     let mut page = 1usize;
 
     loop {
-        let url = format!(
-            "https://api.github.com/users/{}/repos?type=public&per_page=100&page={}",
-            cfg.user, page
-        );
+        let url = if cfg.include_private {
+            format!(
+                "https://api.github.com/user/repos?affiliation=owner&visibility=all&per_page=100&page={page}"
+            )
+        } else {
+            format!(
+                "https://api.github.com/users/{}/repos?type=public&per_page=100&page={}",
+                cfg.user, page
+            )
+        };
         let mut config_lines = format!(
             "user-agent = {}\nheader = {}\n",
             curl_config_escape(&cfg.user_agent),
@@ -578,10 +666,14 @@ fn fetch_public_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
         let count = arr.len();
         for item in arr {
             if let Json::Object(obj) = item {
+                if cfg.include_private && !repo_owned_by(&obj, &cfg.user) {
+                    continue;
+                }
                 let fork = json_bool(&obj, "fork");
                 if cfg.no_forks && fork {
                     continue;
                 }
+                let private = json_bool(&obj, "private");
                 let name = json_str(&obj, "name");
                 let clone_url = json_str(&obj, "clone_url");
                 let html_url = json_str(&obj, "html_url");
@@ -595,6 +687,7 @@ fn fetch_public_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
                         default_branch,
                         description,
                         fork,
+                        private,
                     });
                 }
             }
@@ -610,14 +703,20 @@ fn fetch_public_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
     Ok(repos)
 }
 
-fn run_git(args: &[&str], user_agent: &str) -> Result<(), String> {
+fn run_git(args: &[&str], user_agent: &str, github_auth_header: Option<&str>) -> Result<(), String> {
     let ua_cfg = format!("http.userAgent={user_agent}");
-    let output = Command::new("git")
-        .arg("-c")
+    let mut cmd = Command::new("git");
+    cmd.arg("-c")
         .arg(&ua_cfg)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    if let Some(hdr) = github_auth_header {
+        cmd.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
+            .env("GIT_CONFIG_VALUE_0", hdr);
+    }
+    let output = cmd
         .output()
         .map_err(|e| format!("failed to spawn git: {e}"))?;
 
@@ -629,9 +728,19 @@ fn run_git(args: &[&str], user_agent: &str) -> Result<(), String> {
     }
 }
 
-fn sync_repo(repo: &RepoInfo, cache_dir: &Path, user_agent: &str) -> Result<PathBuf, String> {
+fn sync_repo(
+    repo: &RepoInfo,
+    cache_dir: &Path,
+    user_agent: &str,
+    github_token: Option<&str>,
+) -> Result<PathBuf, String> {
     let dest = cache_dir.join(&repo.name);
     let dest_str = dest.to_string_lossy().to_string();
+    let auth_header = if repo.private && repo.clone_url.starts_with("https://github.com/") {
+        github_token.map(git_extraheader_value)
+    } else {
+        None
+    };
 
     if dest.join(".git").is_dir() {
         let branch = if repo.default_branch.is_empty() {
@@ -642,11 +751,17 @@ fn sync_repo(repo: &RepoInfo, cache_dir: &Path, user_agent: &str) -> Result<Path
         let fetch_res = run_git(
             &["-C", &dest_str, "fetch", "--depth", "1", "origin", branch],
             user_agent,
+            auth_header.as_deref(),
         );
         if fetch_res.is_ok()
-            && run_git(&["-C", &dest_str, "reset", "--hard", "FETCH_HEAD"], user_agent).is_ok()
+            && run_git(
+                &["-C", &dest_str, "reset", "--hard", "FETCH_HEAD"],
+                user_agent,
+                None,
+            )
+            .is_ok()
         {
-            let _ = run_git(&["-C", &dest_str, "clean", "-fdx"], user_agent);
+            let _ = run_git(&["-C", &dest_str, "clean", "-fdx"], user_agent, None);
             return Ok(dest);
         }
         let _ = fs::remove_dir_all(&dest);
@@ -664,6 +779,7 @@ fn sync_repo(repo: &RepoInfo, cache_dir: &Path, user_agent: &str) -> Result<Path
             &dest_str,
         ],
         user_agent,
+        auth_header.as_deref(),
     )?;
     Ok(dest)
 }
@@ -1011,9 +1127,10 @@ fn build_chunks_by_words(archives: &[RepoArchive], max_words: usize) -> Vec<Buil
 
     for a in archives {
         let mut repo_header = format!(
-            "## Repository: {}\n\n- **URL**: {}\n- **Default Branch**: `{}`\n- **Fork**: {}\n",
+            "## Repository: {}\n\n- **URL**: {}\n- **Visibility**: {}\n- **Default Branch**: `{}`\n- **Fork**: {}\n",
             a.info.name,
             a.info.html_url,
+            if a.info.private { "Private" } else { "Public" },
             a.info.default_branch,
             if a.info.fork { "Yes" } else { "No" }
         );
@@ -1850,6 +1967,11 @@ fn run() -> Result<(), String> {
     let cfg = parse_args()?;
     fs::create_dir_all(&cfg.cache_dir)
         .map_err(|e| format!("failed to create cache dir {}: {e}", cfg.cache_dir.display()))?;
+    #[cfg(unix)]
+    if cfg.include_private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&cfg.cache_dir, fs::Permissions::from_mode(0o700));
+    }
     if let Some(parent) = cfg.out_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -1857,8 +1979,13 @@ fn run() -> Result<(), String> {
         }
     }
 
-    eprintln!("Fetching public repositories for {}...", cfg.user);
-    let repos = fetch_public_repos(&cfg)?;
+    let scope_label = if cfg.include_private {
+        "all (public + private)"
+    } else {
+        "public"
+    };
+    eprintln!("Fetching {scope_label} repositories for {}...", cfg.user);
+    let repos = fetch_repos(&cfg)?;
     eprintln!(
         "Found {} repositories. Syncing with {} workers into {}...",
         repos.len(),
@@ -1878,7 +2005,12 @@ fn run() -> Result<(), String> {
                     break;
                 }
                 let repo = &repos[idx];
-                let archive = match sync_repo(repo, &cfg.cache_dir, &cfg.user_agent) {
+                let archive = match sync_repo(
+                    repo,
+                    &cfg.cache_dir,
+                    &cfg.user_agent,
+                    cfg.github_token.as_deref(),
+                ) {
                     Ok(repo_dir) => collect_repo_archive(repo, &repo_dir, cfg.exclude_locks),
                     Err(err) => {
                         eprintln!("  [FAILED] {}: {}", repo.name, err);
@@ -1938,9 +2070,19 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("failed to create {}: {e}", cfg.out_path.display()))?;
         let mut out = BufWriter::with_capacity(1024 * 1024, file);
 
+        let title_scope = if cfg.include_private {
+            "All Repositories"
+        } else {
+            "All Public Repositories"
+        };
+        let count_label = if cfg.include_private {
+            "Repositories"
+        } else {
+            "Public Repositories"
+        };
         writeln!(
             out,
-            "# {} All Public Repositories — Combined Text Archive\n",
+            "# {} {title_scope} — Combined Text Archive\n",
             cfg.user
         )
         .and_then(|_| {
@@ -1948,7 +2090,7 @@ fn run() -> Result<(), String> {
             writeln!(out, "- **Generated At**: {generated_at}")?;
             writeln!(
                 out,
-                "- **Public Repositories**: {} (Failed: {failed_count})",
+                "- **{count_label}**: {} (Failed: {failed_count})",
                 archives.len()
             )?;
             writeln!(out, "- **Total Text Files**: {total_files}")?;
@@ -2109,6 +2251,7 @@ mod tests {
             default_branch: "main".to_string(),
             description: String::new(),
             fork: false,
+            private: false,
         }
     }
 
@@ -2312,5 +2455,43 @@ mod tests {
     #[test]
     fn json_escape_handles_special_chars() {
         assert_eq!(json_escape("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+    }
+
+    #[test]
+    fn base64_encode_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn git_extraheader_value_uses_basic_x_access_token() {
+        assert_eq!(
+            git_extraheader_value("abc"),
+            "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46YWJj"
+        );
+    }
+
+    #[test]
+    fn default_cache_dir_isolates_private_from_public() {
+        let pub_dir = default_cache_dir("example", false);
+        let all_dir = default_cache_dir("example", true);
+        assert_ne!(pub_dir, all_dir);
+        assert_eq!(all_dir.file_name().and_then(|n| n.to_str()), Some("example-all"));
+    }
+
+    #[test]
+    fn repo_owned_by_matches_case_insensitively() {
+        let mut owner = BTreeMap::new();
+        owner.insert("login".to_string(), Json::Str("ExampleUser".to_string()));
+        let mut repo = BTreeMap::new();
+        repo.insert("owner".to_string(), Json::Object(owner));
+        assert!(repo_owned_by(&repo, "exampleuser"));
+        assert!(!repo_owned_by(&repo, "otheruser"));
+        assert!(!repo_owned_by(&BTreeMap::new(), "exampleuser"));
     }
 }
