@@ -1363,11 +1363,7 @@ fn write_chunked_markdown(
             .unwrap_or("archive.md")
             .to_string();
 
-        let file = File::create(&path)
-            .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
-        if cfg.include_private {
-            set_private_file_0600(&path)?;
-        }
+        let file = create_output_file(&path, cfg.include_private)?;
         let mut out = BufWriter::with_capacity(1024 * 1024, file);
         out.write_all(doc.full_text.as_bytes())
             .and_then(|_| out.flush())
@@ -2070,6 +2066,25 @@ fn ensure_private_dir_0700(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn create_output_file(path: &Path, private: bool) -> Result<File, String> {
+    if !private {
+        return File::create(path).map_err(|e| format!("failed to create {}: {e}", path.display()));
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
+    // Also tighten permissions if an existing file was truncated in place.
+    set_private_file_0600(path)?;
+    Ok(file)
+}
+
 fn set_private_file_0600(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -2197,11 +2212,7 @@ fn run() -> Result<(), String> {
             .map(|c| (c.path, c.display_name))
             .collect();
     } else {
-        let file = File::create(&cfg.out_path)
-            .map_err(|e| format!("failed to create {}: {e}", cfg.out_path.display()))?;
-        if cfg.include_private {
-            set_private_file_0600(&cfg.out_path)?;
-        }
+        let file = create_output_file(&cfg.out_path, cfg.include_private)?;
         let mut out = BufWriter::with_capacity(1024 * 1024, file);
 
         let title_scope = if cfg.include_private {
@@ -2680,5 +2691,17 @@ mod tests {
         assert_eq!(archive.files.len(), 1);
         assert_eq!(archive.files[0].rel_path, "small.txt");
         assert_eq!(archive.skipped, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_output_file_sets_0600_for_private_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = env::temp_dir().join(format!("export-priv-mode-{}.md", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let _f = create_output_file(&path, true).expect("create private output");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        let _ = fs::remove_file(&path);
+        assert_eq!(mode, 0o600);
     }
 }
