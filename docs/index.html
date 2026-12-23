@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personal Notebook Sync — Seduce0068/showcase</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", sans-serif;
+      line-height: 1.65;
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem;
+    }
+    header { margin-bottom: 2rem; border-bottom: 1px solid #8884; padding-bottom: 1rem; }
+    h1 { margin: 0 0 0.4rem; font-size: 1.75rem; }
+    h2 { margin-top: 2rem; font-size: 1.2rem; }
+    p, li { font-size: 0.98rem; }
+    .meta { opacity: 0.78; font-size: 0.92rem; margin: 0; }
+    .links { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.25rem; }
+    .links a {
+      display: inline-block;
+      padding: 0.45rem 0.9rem;
+      border: 1px solid #8886;
+      border-radius: 6px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .links a:hover { background: #8882; }
+    footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #8884; font-size: 0.88rem; opacity: 0.8; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Personal Notebook Sync</h1>
+    <p class="meta">A personal, local-first CLI utility hosted in <code>Seduce0068/showcase</code>.</p>
+    <div class="links">
+      <a href="privacy.html">Privacy Policy</a>
+      <a href="https://github.com/Seduce0068/showcase">Source Code on GitHub</a>
+      <a href="https://github.com/Seduce0068/showcase/issues">Support / Contact</a>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <h2>What This App Does</h2>
+      <p>
+        Personal Notebook Sync (<code>export_public_repos_md.rs</code>) is a zero-dependency Rust
+        command-line tool for personal archiving and code review. It exports GitHub repositories
+        into word-bounded Markdown files on the user's own machine and optionally uploads those
+        files directly to the user's own Gemini Notebook via the official Google Gemini Notebook API.
+      </p>
+      <ul>
+        <li>Runs strictly on the user's local computer—there is no hosted backend server.</li>
+        <li>Uses OAuth 2.0 credentials supplied by the user to authenticate only with Google APIs.</li>
+        <li>Does not track users, display ads, sell data, or transmit data to any third party.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>概要（日本語）</h2>
+      <p>
+        Personal Notebook Sync は、ユーザー自身のローカル PC 上で動作する個人用 CLI ツールです。
+        GitHub リポジトリを Markdown 形式にまとめて分割出力し、必要に応じて公式の
+        Gemini Notebook API を通じてユーザー自身のノートブックへアップロードします。
+        外部の中継サーバーや広告・トラッキングは一切使用していません。
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      <a href="privacy.html">Privacy Policy</a> ·
+      <a href="https://github.com/Seduce0068/showcase">Seduce0068/showcase</a>
+    </p>
+  </footer>
+</body>
+</html>
