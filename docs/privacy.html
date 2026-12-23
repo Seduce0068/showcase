@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — Personal Notebook Sync</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", sans-serif;
+      line-height: 1.65;
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem;
+    }
+    header { margin-bottom: 2rem; border-bottom: 1px solid #8884; padding-bottom: 1rem; }
+    h1 { margin: 0 0 0.4rem; font-size: 1.75rem; }
+    h2 { margin-top: 2rem; font-size: 1.2rem; }
+    p, li { font-size: 0.96rem; }
+    .meta { opacity: 0.78; font-size: 0.9rem; margin: 0; }
+    .box {
+      border: 1px solid #8885;
+      border-radius: 6px;
+      padding: 0.9rem 1.1rem;
+      margin: 1rem 0;
+      background: #8881;
+    }
+    footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #8884; font-size: 0.88rem; opacity: 0.8; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Privacy Policy</h1>
+    <p class="meta">Personal Notebook Sync (<code>Seduce0068/showcase</code>) · Effective date: December 23, 2026</p>
+  </header>
+
+  <main>
+    <p>
+      This Privacy Policy explains how <strong>Personal Notebook Sync</strong>
+      (<code>scripts/export_public_repos_md.rs</code> in
+      <a href="https://github.com/Seduce0068/showcase">Seduce0068/showcase</a>) accesses, uses,
+      and handles data when you run it with your own GitHub and Google credentials.
+    </p>
+
+    <h2>1. Data and APIs Accessed</h2>
+    <p>
+      The CLI itself does not implement an interactive OAuth sign-in flow or request scopes directly.
+      Instead, it consumes credentials you supply externally via environment variables or local CLI
+      tools and calls only the following endpoints:
+    </p>
+    <ul>
+      <li>
+        <strong>Google Gemini Notebook API</strong> (only when <code>--upload-notebook</code> is passed,
+        using <code>NOTEBOOK_ACCESS_TOKEN</code> or <code>gcloud auth application-default print-access-token</code>,
+        plus optional <code>NOTEBOOK_PROJECT_ID</code> for the <code>x-goog-user-project</code> header):
+        calls <code>CreateNotebook</code> (when no <code>--notebook-id</code> is given),
+        <code>UploadSource</code> (resumable upload of generated Markdown files), and
+        <code>GetSource</code> (polling ingestion status unless <code>--no-wait</code> is passed).
+        Note: if you explicitly pass <code>--include-private</code> together with
+        <code>--upload-notebook</code>, contents of your private GitHub repositories are included in
+        the uploaded Markdown files sent to your own Gemini Notebook.
+      </li>
+      <li>
+        <strong>GitHub API &amp; Git</strong>: fetches repository lists from
+        <code>api.github.com</code> and clones/fetches repositories via <code>git</code>.
+        When <code>--include-private</code> is enabled, it authenticates using
+        <code>GITHUB_TOKEN</code> or <code>gh auth token --hostname github.com</code>.
+      </li>
+    </ul>
+
+    <h2>2. How Data Is Used</h2>
+    <p>
+      Data accessed by the CLI is used solely to perform the repository archiving and optional
+      Gemini Notebook upload commands you explicitly invoke:
+    </p>
+    <ul>
+      <li>We do <strong>not</strong> sell, rent, or trade user data.</li>
+      <li>We do <strong>not</strong> use user data for advertising, profiling, or analytics.</li>
+      <li>We do <strong>not</strong> operate any developer backend server or send data to third-party brokers.</li>
+    </ul>
+
+    <div class="box">
+      <strong>Google API Services User Data Policy — Limited Use Disclosure:</strong><br>
+      Personal Notebook Sync's use and transfer to any other app of information received from Google
+      APIs will adhere to the
+      <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+      including the Limited Use requirements.
+    </div>
+
+    <h2>3. Storage, Security, and Retention</h2>
+    <ul>
+      <li>
+        <strong>No Developer Servers:</strong> All network requests go directly from the host running
+        the CLI to GitHub endpoints (<code>api.github.com</code>, <code>github.com</code>) and
+        Google Gemini Notebook API endpoints (<code>notebook.googleapis.com</code>) over HTTPS/TLS.
+      </li>
+      <li>
+        <strong>Credentials Not Stored by the CLI:</strong> This tool does not write OAuth client
+        configuration files or access tokens to disk. Credentials are read from environment variables
+        or retrieved in memory from <code>gcloud</code> / <code>gh</code>, passed to <code>curl</code>
+        via stdin configuration, and passed to <code>git</code> via transient environment variables
+        (<code>GIT_CONFIG_COUNT</code>) without writing tokens into command-line arguments or
+        <code>.git/config</code>.
+      </li>
+      <li>
+        <strong>Local Outputs &amp; Cache Retention:</strong> The CLI does <strong>not</strong>
+        automatically delete generated Markdown files (or chunk files / compressed archives) or the
+        local shallow-clone cache after upload; they remain on disk until you remove them manually
+        (or via an external wrapper script). On Unix systems, when <code>--include-private</code> is
+        used, the private cache directory is restricted to mode <code>0700</code> (symlinks rejected)
+        and generated private output files/archives are restricted to mode <code>0600</code>.
+      </li>
+      <li>
+        <strong>Data in Google &amp; GitHub:</strong> Files uploaded to Gemini Notebook remain in
+        your Google account under Google's Privacy Policy and retention controls.
+      </li>
+    </ul>
+
+    <h2>4. Data Sharing</h2>
+    <p>
+      The CLI does not share your data with any third party. Network communication is limited to
+      the GitHub and Google API endpoints required to perform the commands you run.
+    </p>
+
+    <h2>5. Deleting Data and Revoking Access</h2>
+    <ul>
+      <li>
+        You can revoke Google account access at any time from your
+        <a href="https://myaccount.google.com/permissions">Google Account Third-Party Access settings</a>.
+      </li>
+      <li>
+        You can remove exported Markdown files, archives, and the local cache directory
+        (default <code>~/.cache/public-repos-md/&lt;user&gt;</code> or <code>&lt;user&gt;-all</code>)
+        directly from your machine at any time.
+      </li>
+      <li>
+        You can delete notebooks or sources created in your account directly within Gemini Notebook.
+      </li>
+    </ul>
+
+    <h2>6. Changes to This Policy</h2>
+    <p>
+      Updates to this Privacy Policy will be published on this page with an updated effective date
+      and recorded in the repository's Git history.
+    </p>
+
+    <h2>7. Contact</h2>
+    <p>
+      For questions regarding this Privacy Policy or Personal Notebook Sync, please open an issue
+      on GitHub at <a href="https://github.com/Seduce0068/showcase/issues">https://github.com/Seduce0068/showcase/issues</a>.
+    </p>
+  </main>
+
+  <footer>
+    <p>
+      <a href="index.html">← Back to Home</a> ·
+      <a href="terms.html">Terms of Service</a> ·
+      <a href="https://github.com/Seduce0068/showcase">Seduce0068/showcase</a>
+    </p>
+  </footer>
+</body>
+</html>
