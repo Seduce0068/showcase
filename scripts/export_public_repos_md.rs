@@ -83,6 +83,7 @@ struct Config {
     no_forks: bool,
     exclude_locks: bool,
     exclude_repos: BTreeSet<String>,
+    allow_private_repos: Option<BTreeSet<String>>,
     max_file_bytes: Option<u64>,
     compress: CompressMode,
     max_words: Option<usize>,
@@ -140,6 +141,8 @@ fn print_usage() {
            --no-forks               Exclude forked repositories\n\
            --exclude-locks          Exclude lockfiles (Cargo.lock, package-lock.json, etc.)\n\
            --exclude-repo <NAME>    Exclude repository by name (case-insensitive, repeatable)\n\
+           --allow-private-repo <NAME>  Allowlist private repo by name (case-insensitive, repeatable; fail-closed)\n\
+           --allow-private-repos-file <PATH>  Read private repo allowlist (one name per line, # comments ignored)\n\
            --max-file-bytes <N>     Skip individual files larger than N bytes\n\
            --max-words <N>          Split output into <= N-word Markdown parts (auto 400000 with --upload-notebook)\n\
            --zip                    Shorthand for --compress zip\n\
@@ -184,6 +187,7 @@ fn parse_args() -> Result<Config, String> {
     let mut no_forks = false;
     let mut exclude_locks = false;
     let mut exclude_repos: BTreeSet<String> = BTreeSet::new();
+    let mut allow_private_repos: Option<BTreeSet<String>> = None;
     let mut max_file_bytes: Option<u64> = None;
     let mut compress = CompressMode::None;
     let mut max_words: Option<usize> = None;
@@ -237,6 +241,22 @@ fn parse_args() -> Result<Config, String> {
                 if !trimmed.is_empty() {
                     exclude_repos.insert(trimmed.to_ascii_lowercase());
                 }
+            }
+            "--allow-private-repo" => {
+                let name = args.next().ok_or("--allow-private-repo requires a value")?;
+                let set = allow_private_repos.get_or_insert_with(BTreeSet::new);
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    set.insert(trimmed.to_ascii_lowercase());
+                }
+            }
+            "--allow-private-repos-file" => {
+                let path = args
+                    .next()
+                    .ok_or("--allow-private-repos-file requires a value")?;
+                let entries = load_repo_allowlist(Path::new(&path))?;
+                let set = allow_private_repos.get_or_insert_with(BTreeSet::new);
+                set.extend(entries);
             }
             "--max-file-bytes" => {
                 let v = args.next().ok_or("--max-file-bytes requires a value")?;
@@ -299,6 +319,7 @@ fn parse_args() -> Result<Config, String> {
         no_forks,
         exclude_locks,
         exclude_repos,
+        allow_private_repos,
         max_file_bytes,
         compress,
         max_words,
@@ -630,6 +651,37 @@ fn is_repo_excluded(name: &str, excluded: &BTreeSet<String>) -> bool {
     excluded.contains(&name.to_ascii_lowercase())
 }
 
+fn parse_repo_allowlist(content: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for line in content.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if !trimmed.is_empty() {
+            out.insert(trimmed.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn load_repo_allowlist(path: &Path) -> Result<BTreeSet<String>, String> {
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read allowlist {}: {e}", path.display()))?;
+    Ok(parse_repo_allowlist(&content))
+}
+
+fn is_private_repo_allowed(
+    name: &str,
+    private: bool,
+    allow_private: Option<&BTreeSet<String>>,
+) -> bool {
+    if !private {
+        return true;
+    }
+    match allow_private {
+        None => true,
+        Some(allowed) => allowed.contains(&name.to_ascii_lowercase()),
+    }
+}
+
 fn repo_owned_by(obj: &BTreeMap<String, Json>, expected_user: &str) -> bool {
     match obj.get("owner") {
         Some(Json::Object(owner)) => json_str(owner, "login").eq_ignore_ascii_case(expected_user),
@@ -665,7 +717,19 @@ fn fetch_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
         }
 
         let mut child = Command::new("curl")
-            .args(["-sS", "--fail", "--retry", "3", "-K", "-", &url])
+            .args([
+                "-sS",
+                "--fail",
+                "--http1.1",
+                "--retry",
+                "3",
+                "--retry-all-errors",
+                "--retry-delay",
+                "2",
+                "-K",
+                "-",
+                &url,
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -707,6 +771,9 @@ fn fetch_repos(cfg: &Config) -> Result<Vec<RepoInfo>, String> {
                 if is_repo_excluded(&name, &cfg.exclude_repos) {
                     continue;
                 }
+                if !is_private_repo_allowed(&name, private, cfg.allow_private_repos.as_ref()) {
+                    continue;
+                }
                 let clone_url = json_str(&obj, "clone_url");
                 let html_url = json_str(&obj, "html_url");
                 let default_branch = json_str(&obj, "default_branch");
@@ -740,6 +807,8 @@ fn run_git(args: &[&str], user_agent: &str, github_auth_header: Option<&str>) ->
     let mut cmd = Command::new("git");
     cmd.arg("-c")
         .arg(&ua_cfg)
+        .arg("-c")
+        .arg("http.version=HTTP/1.1")
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
@@ -2703,5 +2772,30 @@ mod tests {
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         let _ = fs::remove_file(&path);
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn parse_repo_allowlist_ignores_comments_and_normalizes_case() {
+        let raw = "# comment line\n\nMy-Docs # inline comment\n  design-spec  \n";
+        let set = parse_repo_allowlist(raw);
+        assert_eq!(set.len(), 2);
+        assert!(set.contains("my-docs"));
+        assert!(set.contains("design-spec"));
+    }
+
+    #[test]
+    fn private_repo_allowlist_is_fail_closed() {
+        let empty = BTreeSet::new();
+        // Public repos remain allowed even with an empty private allowlist.
+        assert!(is_private_repo_allowed("pub-repo", false, Some(&empty)));
+        // Private repos are denied when allowlist is active and empty.
+        assert!(!is_private_repo_allowed("priv-repo", true, Some(&empty)));
+
+        let mut allowed = BTreeSet::new();
+        allowed.insert("approved-docs".to_string());
+        assert!(is_private_repo_allowed("Approved-Docs", true, Some(&allowed)));
+        assert!(!is_private_repo_allowed("other-private", true, Some(&allowed)));
+        // Unspecified allowlist keeps backward-compatible behavior.
+        assert!(is_private_repo_allowed("any-private", true, None));
     }
 }
