@@ -1718,6 +1718,10 @@ fn normalize_notebook_name(id_or_name: &str) -> String {
     }
 }
 
+fn is_retryable_http_status(code: u16) -> bool {
+    code == 408 || code == 429 || (500..600).contains(&code)
+}
+
 fn notebook_curl_json(
     auth: &NotebookAuth,
     method: &str,
@@ -1735,7 +1739,21 @@ fn notebook_curl_json(
     }
 
     let mut child = Command::new("curl")
-        .args(["-sS", "-X", method, "-w", "\n%{http_code}", "-K", "-", url])
+        .args([
+            "-sS",
+            "--http1.1",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "120",
+            "-X",
+            method,
+            "-w",
+            "\n%{http_code}",
+            "-K",
+            "-",
+            url,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1838,6 +1856,11 @@ fn upload_markdown_source_once(
     let mut child = Command::new("curl")
         .args([
             "-sS",
+            "--http1.1",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "120",
             "-D",
             "-",
             "-X",
@@ -1886,6 +1909,11 @@ fn upload_markdown_source_once(
     let put_out = Command::new("curl")
         .args([
             "-sS",
+            "--http1.1",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "300",
             "-X",
             "POST",
             "-H",
@@ -1923,9 +1951,21 @@ fn upload_markdown_source(
     display_name: &str,
 ) -> Result<String, String> {
     let mut delay_secs = 4u64;
-    for attempt in 1..=4 {
+    const MAX_ATTEMPTS: usize = 4;
+    for attempt in 1..=MAX_ATTEMPTS {
         let (code, resp) =
-            upload_markdown_source_once(auth, notebook_name, file_path, display_name)?;
+            match upload_markdown_source_once(auth, notebook_name, file_path, display_name) {
+                Ok(res) => res,
+                Err(err) if attempt < MAX_ATTEMPTS => {
+                    eprintln!(
+                        "  [retry {attempt}/{MAX_ATTEMPTS}] {display_name} transport error ({err}); retrying in {delay_secs}s..."
+                    );
+                    thread::sleep(Duration::from_secs(delay_secs));
+                    delay_secs *= 2;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
         if (200..300).contains(&code) {
             let mut parser = JsonParser::new(&resp);
             if let Json::Object(obj) = parser.parse_value()? {
@@ -1942,9 +1982,9 @@ fn upload_markdown_source(
             }
             return Err(format!("UploadSource response missing source name: {resp}"));
         }
-        if code == 429 && attempt < 4 {
+        if is_retryable_http_status(code) && attempt < MAX_ATTEMPTS {
             eprintln!(
-                "  [429] rate-limited uploading {display_name}; retrying in {delay_secs}s..."
+                "  [retry {attempt}/{MAX_ATTEMPTS}] {display_name} returned HTTP {code}; retrying in {delay_secs}s..."
             );
             thread::sleep(Duration::from_secs(delay_secs));
             delay_secs *= 2;
@@ -1962,7 +2002,9 @@ fn wait_for_sources_active(
     sources: &[(String, String)],
     timeout_secs: u64,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(timeout_secs);
+    let total = sources.len();
     let mut pending: Vec<(String, String)> = sources.to_vec();
     let mut failed: Vec<String> = Vec::new();
     let mut delay = Duration::from_secs(2);
@@ -1979,7 +2021,19 @@ fn wait_for_sources_active(
         let mut next_pending = Vec::new();
         for (src_name, display_name) in pending {
             let url = format!("{NOTEBOOK_API_ROOT}/{src_name}");
-            let (code, resp) = notebook_curl_json(auth, "GET", &url, None)?;
+            let (code, resp) = match notebook_curl_json(auth, "GET", &url, None) {
+                Ok(res) => res,
+                Err(err) => {
+                    eprintln!("  [poll retry] GetSource transient error for {display_name}: {err}");
+                    next_pending.push((src_name, display_name));
+                    continue;
+                }
+            };
+            if is_retryable_http_status(code) {
+                eprintln!("  [poll retry] GetSource HTTP {code} for {display_name}; will retry");
+                next_pending.push((src_name, display_name));
+                continue;
+            }
             if !(200..300).contains(&code) {
                 return Err(format!(
                     "GetSource failed for {display_name} (HTTP {code}): {resp}"
@@ -2005,6 +2059,13 @@ fn wait_for_sources_active(
             }
         }
         pending = next_pending;
+        let active_count = total.saturating_sub(pending.len() + failed.len());
+        eprintln!(
+            "  [active {active_count}/{total}] pending: {}, failed: {} (elapsed {:.0}s/{timeout_secs}s)",
+            pending.len(),
+            failed.len(),
+            started.elapsed().as_secs_f64()
+        );
         if !pending.is_empty() {
             thread::sleep(delay);
             delay = (delay * 3 / 2).min(Duration::from_secs(10));
@@ -2209,17 +2270,21 @@ fn run() -> Result<(), String> {
     );
 
     let next_idx = AtomicUsize::new(0);
-    let results: Mutex<Vec<(usize, RepoArchive)>> = Mutex::new(Vec::with_capacity(repos.len()));
+    let synced_count = AtomicUsize::new(0);
+    let sync_started = Instant::now();
+    let total_repos = repos.len();
+    let results: Mutex<Vec<(usize, RepoArchive)>> = Mutex::new(Vec::with_capacity(total_repos));
 
     thread::scope(|s| {
-        let worker_count = cfg.jobs.min(repos.len().max(1));
+        let worker_count = cfg.jobs.min(total_repos.max(1));
         for _ in 0..worker_count {
             s.spawn(|| loop {
                 let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if idx >= repos.len() {
+                if idx >= total_repos {
                     break;
                 }
                 let repo = &repos[idx];
+                let repo_started = Instant::now();
                 let archive = match sync_repo(
                     repo,
                     &cfg.cache_dir,
@@ -2228,7 +2293,13 @@ fn run() -> Result<(), String> {
                 ) {
                     Ok(repo_dir) => collect_repo_archive(repo, &repo_dir, cfg.exclude_locks, cfg.max_file_bytes),
                     Err(err) => {
-                        eprintln!("  [FAILED] {}: {}", repo.name, err);
+                        let done = synced_count.fetch_add(1, Ordering::Relaxed) + 1;
+                        eprintln!(
+                            "  [sync {done}/{total_repos}] [FAILED] {} ({:.1}s): {}",
+                            repo.name,
+                            repo_started.elapsed().as_secs_f64(),
+                            err
+                        );
                         RepoArchive {
                             info: repo.clone(),
                             status: Err(err),
@@ -2238,10 +2309,23 @@ fn run() -> Result<(), String> {
                         }
                     }
                 };
+                if archive.status.is_ok() {
+                    let done = synced_count.fetch_add(1, Ordering::Relaxed) + 1;
+                    eprintln!(
+                        "  [sync {done}/{total_repos}] {} ({} files, {:.1}s)",
+                        repo.name,
+                        archive.files.len(),
+                        repo_started.elapsed().as_secs_f64()
+                    );
+                }
                 results.lock().unwrap().push((idx, archive));
             });
         }
     });
+    eprintln!(
+        "Synced {total_repos} repositories in {:.1}s.",
+        sync_started.elapsed().as_secs_f64()
+    );
 
     let mut archives = results.into_inner().unwrap();
     archives.sort_by_key(|(idx, _)| *idx);
@@ -2430,19 +2514,30 @@ fn run() -> Result<(), String> {
         };
         println!("Notebook:   {notebook_name}");
 
-        let throttle = produced_files.len() >= 18;
-        let mut uploaded: Vec<(String, String)> = Vec::with_capacity(produced_files.len());
+        let total_chunks = produced_files.len();
+        let throttle = total_chunks >= 18;
+        let upload_started = Instant::now();
+        let mut uploaded: Vec<(String, String)> = Vec::with_capacity(total_chunks);
         for (idx, (path, display_name)) in produced_files.iter().enumerate() {
             if idx > 0 && throttle {
                 thread::sleep(Duration::from_millis(3_200));
             }
+            let size_mib = fs::metadata(path).map(|m| m.len()).unwrap_or(0) as f64 / (1024.0 * 1024.0);
+            let chunk_started = Instant::now();
             eprintln!(
-                "Uploading [{}/{}] {}...",
+                "Uploading [{}/{total_chunks}] {} ({size_mib:.2} MiB)...",
                 idx + 1,
-                produced_files.len(),
                 display_name
             );
             let src_name = upload_markdown_source(&auth, &notebook_name, path, display_name)?;
+            let pct = ((idx + 1) as f64 / total_chunks.max(1) as f64) * 100.0;
+            eprintln!(
+                "  [uploaded {}/{total_chunks} ({pct:.0}%)] {} ({:.1}s, total {:.1}s)",
+                idx + 1,
+                display_name,
+                chunk_started.elapsed().as_secs_f64(),
+                upload_started.elapsed().as_secs_f64()
+            );
             uploaded.push((src_name, display_name.clone()));
         }
 
@@ -2797,5 +2892,20 @@ mod tests {
         assert!(!is_private_repo_allowed("other-private", true, Some(&allowed)));
         // Unspecified allowlist keeps backward-compatible behavior.
         assert!(is_private_repo_allowed("any-private", true, None));
+    }
+
+    #[test]
+    fn retryable_http_status_covers_408_429_and_5xx() {
+        assert!(is_retryable_http_status(408));
+        assert!(is_retryable_http_status(429));
+        assert!(is_retryable_http_status(500));
+        assert!(is_retryable_http_status(502));
+        assert!(is_retryable_http_status(503));
+        assert!(is_retryable_http_status(504));
+        assert!(!is_retryable_http_status(200));
+        assert!(!is_retryable_http_status(400));
+        assert!(!is_retryable_http_status(401));
+        assert!(!is_retryable_http_status(403));
+        assert!(!is_retryable_http_status(404));
     }
 }
