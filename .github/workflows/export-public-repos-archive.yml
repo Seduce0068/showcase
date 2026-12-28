@@ -1,6 +1,15 @@
 name: Export Public Repos Markdown Archive
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/export-public-repos-archive.yml'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/export-public-repos-archive.yml'
   schedule:
     # Weekly on Sunday 18:00 UTC (Monday 03:00 JST)
     - cron: '0 18 * * 0'
@@ -18,25 +27,50 @@ on:
         type: boolean
 
 permissions:
-  contents: write
-
-concurrency:
-  group: export-public-repos-archive
-  cancel-in-progress: true
+  contents: read
 
 jobs:
-  build-and-publish:
+  verify:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    concurrency:
+      group: export-public-repos-archive-verify-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Compile and test zero-dependency Rust exporter
         run: |
           set -euo pipefail
-          rustc --edition 2021 --test -D warnings scripts/export_public_repos_md.rs -o /tmp/export-public-repos-md-test
-          /tmp/export-public-repos-md-test
-          rustc --edition 2021 -O -D warnings scripts/export_public_repos_md.rs -o /tmp/export-public-repos-md
+          rustc --edition 2021 --test -D warnings scripts/export_public_repos_md.rs -o "${RUNNER_TEMP}/export-public-repos-md-test"
+          "${RUNNER_TEMP}/export-public-repos-md-test"
+          rustc --edition 2021 -O -D warnings scripts/export_public_repos_md.rs -o "${RUNNER_TEMP}/export-public-repos-md"
+
+  build-and-publish:
+    needs: verify
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: export-public-repos-archive-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build zero-dependency Rust exporter
+        run: |
+          set -euo pipefail
+          rustc --edition 2021 -O -D warnings scripts/export_public_repos_md.rs -o "${RUNNER_TEMP}/export-public-repos-md"
 
       - name: Generate combined Markdown and ZIP archive
         env:
@@ -52,12 +86,12 @@ jobs:
           if [ "${INPUT_EXCLUDE_LOCKS}" = "true" ]; then
             EXTRA_ARGS+=(--exclude-locks)
           fi
-          /tmp/export-public-repos-md \
+          "${RUNNER_TEMP}/export-public-repos-md" \
             --user "${GITHUB_REPOSITORY_OWNER}" \
             --out "seduce0068_all_public_repos.md" \
-            --cache-dir "/tmp/public-repos-cache" \
+            --cache-dir "${RUNNER_TEMP}/public-repos-cache" \
             --zip \
-            "${EXTRA_ARGS[@]}" | tee /tmp/export-summary.txt
+            "${EXTRA_ARGS[@]}" | tee "${RUNNER_TEMP}/export-summary.txt"
 
       - name: Publish latest GitHub Release asset
         env:
@@ -66,12 +100,12 @@ jobs:
           set -euo pipefail
           test -s "seduce0068_all_public_repos.md.zip"
           TAG="latest-archive"
-          NOTES_FILE="/tmp/release-notes.md"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           {
             echo "Automated combined text archive of all public repositories for \`${GITHUB_REPOSITORY_OWNER}\`."
             echo ""
             echo '```text'
-            cat /tmp/export-summary.txt
+            cat "${RUNNER_TEMP}/export-summary.txt"
             echo '```'
           } > "${NOTES_FILE}"
 
