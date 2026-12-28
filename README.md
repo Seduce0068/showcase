@@ -2,6 +2,18 @@
 
 Rust・Linux・AI エージェント開発に関する公開プロジェクトおよび設計知見の統合エントリーポイントです。外部共有・ポートフォリオ閲覧時は、このリポジトリから各公開プロジェクトへ辿れます。一覧はフォークリポジトリを除く主要公開プロジェクトを中心に掲載しています。
 
+## エンタープライズ導入の方へ（役割別ナビ）
+
+企業・組織で導入・構築・運用を検討される場合は、目的に応じて [public-notes](https://github.com/Seduce0068/public-notes) のテンプレートから参照してください（個人運用例をそのまま持ち込まず、自社の IdP・ネットワーク・秘密管理・監査基盤へ差し替える前提で構成しています）。
+
+| 役割 | 最初に見る資料 | 内容 |
+| --- | --- | --- |
+| 経営・部長・PM | [段階導入ロードマップ](https://github.com/Seduce0068/public-notes/blob/master/notes/2026-12-28-enterprise-adoption-roadmap.md) | Phase 0〜3 の進め方、Go/No-Go 基準、AGPL-3.0 / MIT ライセンス確認点 |
+| アーキテクト・SRE | [リファレンス構成案 3 パターン](https://github.com/Seduce0068/public-notes/blob/master/notes/2026-12-28-enterprise-reference-architectures.md) | 小規模クラウド中心 / 中規模ハイブリッド・VPN / 高規制・完全閉域の比較と境界図 |
+| 情シス・インフラ | [既存企業基盤への差し替えマップ](https://github.com/Seduce0068/public-notes/blob/master/notes/2026-12-28-enterprise-component-mapping.md) | Entra ID / Okta、社内プロキシ、GHES / GitLab、Vault、K8s / SIEM との対応表 |
+| セキュリティ・運用 | [運用・権限分離・監査 Runbook](https://github.com/Seduce0068/public-notes/blob/master/notes/2026-12-28-enterprise-operations-and-sod-runbook.md) | `Author-Harness != Reviewer-Harness`、RACI、Kill Switch、`patch-gate` 更新審査、監査証跡 |
+| 決裁・法務・推進 | [導入前チェックリスト＆稟議雛形](https://github.com/Seduce0068/public-notes/blob/master/notes/2026-12-28-enterprise-checklist-and-approval-template.md) | Tier 0/1/2 情報区分、持ち込み禁止データ、コスト見積もり枠、コピー用稟議テンプレ |
+
 ## 公開プロジェクト一覧
 
 ### AI エージェント・設定・ブリッジ・CI 基盤
