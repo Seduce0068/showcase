@@ -1,0 +1,46 @@
+# Seduce0068 Public Showcase — 一括クローン用リポジトリ一覧（.git 付き正規 URL）
+# 空行および `#` 始まり行はコメントとして無視されます。
+# 使い方は README.md の「一括クローン」節を参照してください。
+
+# [agents] AI エージェント・設定・ブリッジ・CI 基盤
+https://github.com/Seduce0068/agents-template.git
+https://github.com/Seduce0068/pocket-id-template.git
+https://github.com/Seduce0068/antigravity-config-template.git
+https://github.com/Seduce0068/memory-mcp-template.git
+https://github.com/Seduce0068/muse-hub-template.git
+https://github.com/Seduce0068/policy-guard.git
+https://github.com/Seduce0068/workflows.git
+https://github.com/Seduce0068/public-notes.git
+https://github.com/Seduce0068/pc-bridge-mcp-template.git
+https://github.com/Seduce0068/agent-hub-template.git
+https://github.com/Seduce0068/passkey-gateway-template.git
+https://github.com/Seduce0068/opencode-settings-template.git
+https://github.com/Seduce0068/dsh-config.git
+https://github.com/Seduce0068/dsh-gitbash-win.git
+https://github.com/Seduce0068/jarvis-template.git
+https://github.com/Seduce0068/patch-gate.git
+https://github.com/Seduce0068/openclaw-workspace.git
+
+# [desktop] Rust デスクトップ / ランタイム（継続開発）
+https://github.com/Seduce0068/gpui-task-manager.git
+https://github.com/Seduce0068/gpui-file-explorer.git
+https://github.com/Seduce0068/openrustbooks.git
+https://github.com/Seduce0068/cordis-rs.git
+
+# [poc] PoC・試作リポジトリ
+https://github.com/Seduce0068/bitwarden-gpui-poc.git
+https://github.com/Seduce0068/dsh-gpui-client-poc.git
+https://github.com/Seduce0068/openIllustration.git
+https://github.com/Seduce0068/rag-poc.git
+
+# [linux] Linux システムユーティリティ
+https://github.com/Seduce0068/system-all-update.git
+https://github.com/Seduce0068/linux-auto-update-template.git
+https://github.com/Seduce0068/linux-system-diagnostics.git
+https://github.com/Seduce0068/howdy-notifier.git
+https://github.com/Seduce0068/KubuntuStrageCleanRustscript.git
+
+# [knowledge] 知識ベース・スクリプト・プロフィール
+https://github.com/Seduce0068/knowledge.git
+https://github.com/Seduce0068/userscript.git
+https://github.com/Seduce0068/Seduce0068.git

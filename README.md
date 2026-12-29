@@ -74,6 +74,29 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [userscript](https://github.com/Seduce0068/userscript) | Violentmonkey 向けユーザースクリプト集と配布 URL 一覧 |
 | [Seduce0068](https://github.com/Seduce0068/Seduce0068) | GitHub プロフィールリポジトリ（個人開発の集約） |
 
+### 一括クローン（`.git` 付き URL リスト）
+
+上の表はブラウザでの閲覧しやすさを優先して `.git` なしのリンクにしています。
+全リポジトリを一括クローンしたい場合や `.git` 付きの正規 URL が必要なツールから参照する場合は、[`repos.txt`](./repos.txt) を利用してください（Windows 環境は Git Bash での実行を推奨）。
+
+```bash
+# 1. 本リポジトリを clone 済みの場合（既存ディレクトリは自動スキップ）
+grep -v '^[[:space:]]*\(#\|$\)' repos.txt | while IFS= read -r url; do
+  dir="$(basename "$url" .git)"
+  [ -d "$dir/.git" ] && echo "SKIP $dir" || git clone "$url"
+done
+```
+
+```bash
+# 2. showcase を clone せずに直接一括クローンする場合
+curl -fsSL https://raw.githubusercontent.com/Seduce0068/showcase/master/repos.txt \
+  | grep -v '^[[:space:]]*\(#\|$\)' \
+  | while IFS= read -r url; do
+      dir="$(basename "$url" .git)"
+      [ -d "$dir/.git" ] && echo "SKIP $dir" || git clone "$url"
+    done
+```
+
 ## 非開発・物理タスクへの汎用応用（ハーネス設計の転用）
 
 本リポジトリ群の AI ハーネス設計（規約・検証ゲート・知識蓄積・引き継ぎ形式）はソフトウェア開発に限定されず、**「役割・ルール（`AGENTS.md`）」「検証ゲート（`workflows` / チェックリスト）」「構造化ログ・知識蓄積（OKF / `agent-hub-template`）」**を差し替えることで、スポーツ・勉強・一般業務・設計・要件定義・壁打ちなど幅広いタスクへカスタムできます。
