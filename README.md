@@ -151,3 +151,14 @@ curl -fsSL https://raw.githubusercontent.com/Seduce0068/showcase/master/repos.tx
 
 - **コード・設定テンプレートの複製・改変・再配布**：各リポジトリのライセンス（主に AGPL-3.0-or-later、`patch-gate` は MIT など、各リポジトリの LICENSE を確認）に従います。
 - **一般的な設計思想・運用ルール・チェックリストの参考**：コードや文面の直接流用を行わず、概念・手順を参考に独自の運用ルールや実装を作成する場合は、一般にアイデアや手順は著作権の保護対象外とされますが、個別の利用可否は法的助言ではないため、必要に応じて専門家に確認してください。
+
+## 支援について / Support
+
+これらのソフトウェア・資料は無料で利用できます。開発の応援として、JPYC によるコーヒー 1 杯分の任意支援をいただけると励みになります（対価・優先サポート等の見返りはありません）。
+
+This software and its documentation are free to use. Voluntary JPYC tips are appreciated if you find them helpful (no perks or priority support are provided in return).
+
+- **OpenPay（QR / ウォレット接続・Tip link）**: [OpenPay (JPYC)](https://open-pay.jp/tip/0x0489763d8eE34767ef409A814f274B1f46D45f9C?token=jpyc&name=Seduce0068&color=%232563eb)
+- **直接送金 / Direct transfer（Polygon 推奨 / Polygon recommended）**: `0x0489763d8eE34767ef409A814f274B1f46D45f9C`
+  - 同一アドレスで Avalanche C-Chain / Kaia / Ethereum 上の JPYC も受け取れますが、ガス代を抑えるため Polygon での送金を推奨しています。
+  - The same address also accepts JPYC on Avalanche C-Chain, Kaia, and Ethereum, though Polygon is recommended for low gas fees.
