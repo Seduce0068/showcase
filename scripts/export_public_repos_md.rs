@@ -1944,19 +1944,218 @@ fn upload_markdown_source_once(
     Ok((put_code, resp_body.to_string()))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListedSource {
+    name: String,
+    display_name: String,
+    state: String,
+}
+
+fn url_query_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+const MAX_ERROR_BODY_BYTES: usize = 512;
+
+fn truncate_error_body(resp: &str, max_bytes: usize) -> String {
+    if resp.len() <= max_bytes {
+        return resp.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !resp.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...(truncated, {} bytes total)", &resp[..end], resp.len())
+}
+
+fn is_valid_source_name_for_notebook(notebook_name: &str, source_name: &str) -> bool {
+    let prefix = format!("{notebook_name}/sources/");
+    let Some(suffix) = source_name.strip_prefix(&prefix) else {
+        return false;
+    };
+    if suffix.is_empty() || suffix.contains('/') || suffix.contains("..") {
+        return false;
+    }
+    suffix
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn should_prune_duplicates(is_new_notebook: bool, retried_display_names: &BTreeSet<String>) -> bool {
+    is_new_notebook && !retried_display_names.is_empty()
+}
+
+fn parse_sources_list_response(resp: &str) -> Result<(Vec<ListedSource>, Option<String>), String> {
+    let mut parser = JsonParser::new(resp);
+    let obj = match parser.parse_value()? {
+        Json::Object(obj) => obj,
+        _ => {
+            return Err(format!(
+                "unexpected ListSources response: {}",
+                truncate_error_body(resp, MAX_ERROR_BODY_BYTES)
+            ))
+        }
+    };
+    let mut sources = Vec::new();
+    if let Some(Json::Array(arr)) = obj.get("sources") {
+        for item in arr {
+            if let Json::Object(src_obj) = item {
+                let name = json_str(src_obj, "name");
+                if !name.is_empty() {
+                    sources.push(ListedSource {
+                        name,
+                        display_name: json_str(src_obj, "displayName"),
+                        state: json_str(src_obj, "state"),
+                    });
+                }
+            }
+        }
+    }
+    let next_token = json_str(&obj, "nextPageToken");
+    let next_page_token = if next_token.is_empty() {
+        None
+    } else {
+        Some(next_token)
+    };
+    Ok((sources, next_page_token))
+}
+
+fn find_duplicate_sources_to_prune(
+    listed: &[ListedSource],
+    keep_names: &BTreeSet<String>,
+    retried_display_names: &BTreeSet<String>,
+) -> Vec<ListedSource> {
+    listed
+        .iter()
+        .filter(|src| {
+            !src.name.is_empty()
+                && !keep_names.contains(&src.name)
+                && retried_display_names.contains(&src.display_name)
+        })
+        .cloned()
+        .collect()
+}
+
+fn list_notebook_sources(
+    auth: &NotebookAuth,
+    notebook_name: &str,
+) -> Result<Vec<ListedSource>, String> {
+    const MAX_PAGES: usize = 50;
+    let mut all_sources = Vec::new();
+    let mut page_token: Option<String> = None;
+    let mut seen_tokens: BTreeSet<String> = BTreeSet::new();
+
+    for _ in 0..MAX_PAGES {
+        let mut url = format!("{NOTEBOOK_API_ROOT}/{notebook_name}/sources?pageSize=100");
+        if let Some(ref token) = page_token {
+            url.push_str("&pageToken=");
+            url.push_str(&url_query_encode(token));
+        }
+        let (code, resp) = notebook_curl_json(auth, "GET", &url, None)?;
+        if !(200..300).contains(&code) {
+            return Err(format!(
+                "ListSources failed for {notebook_name} (HTTP {code}): {}",
+                truncate_error_body(&resp, MAX_ERROR_BODY_BYTES)
+            ));
+        }
+        let (page_sources, next_token) = parse_sources_list_response(&resp)?;
+        all_sources.extend(page_sources);
+        match next_token {
+            Some(tok) if seen_tokens.insert(tok.clone()) => page_token = Some(tok),
+            Some(_) => {
+                eprintln!(
+                    "  [prune warn] ListSources returned a repeated nextPageToken for {notebook_name}; stopping pagination."
+                );
+                return Ok(all_sources);
+            }
+            None => return Ok(all_sources),
+        }
+    }
+    Err(format!(
+        "ListSources exceeded {MAX_PAGES} pages for {notebook_name}"
+    ))
+}
+
+fn delete_notebook_source(
+    auth: &NotebookAuth,
+    notebook_name: &str,
+    source_name: &str,
+) -> Result<(), String> {
+    if !is_valid_source_name_for_notebook(notebook_name, source_name) {
+        return Err(format!(
+            "refusing to delete unexpected source name `{source_name}` for {notebook_name}"
+        ));
+    }
+    let url = format!("{NOTEBOOK_API_ROOT}/{source_name}");
+    let (code, resp) = notebook_curl_json(auth, "DELETE", &url, None)?;
+    if !(200..300).contains(&code) {
+        return Err(format!(
+            "DeleteSource failed for {source_name} (HTTP {code}): {}",
+            truncate_error_body(&resp, MAX_ERROR_BODY_BYTES)
+        ));
+    }
+    Ok(())
+}
+
+fn prune_duplicate_sources(
+    auth: &NotebookAuth,
+    notebook_name: &str,
+    uploaded: &[(String, String)],
+    retried_display_names: &BTreeSet<String>,
+) {
+    let listed = match list_notebook_sources(auth, notebook_name) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("  [prune warn] failed to list sources for {notebook_name}: {err}");
+            return;
+        }
+    };
+    let keep_names: BTreeSet<String> = uploaded.iter().map(|(n, _)| n.clone()).collect();
+    let duplicates = find_duplicate_sources_to_prune(&listed, &keep_names, retried_display_names);
+    if duplicates.is_empty() {
+        eprintln!("  [prune] no duplicate/orphan sources found.");
+        return;
+    }
+    let mut deleted = 0usize;
+    for dup in &duplicates {
+        eprintln!(
+            "  [prune] deleting duplicate/orphan source {} ({}, state={})...",
+            dup.name, dup.display_name, dup.state
+        );
+        match delete_notebook_source(auth, notebook_name, &dup.name) {
+            Ok(()) => deleted += 1,
+            Err(err) => eprintln!("  [prune warn] failed to delete {}: {err}", dup.name),
+        }
+    }
+    eprintln!(
+        "  [prune] deleted {deleted}/{} duplicate/orphan source(s).",
+        duplicates.len()
+    );
+}
+
 fn upload_markdown_source(
     auth: &NotebookAuth,
     notebook_name: &str,
     file_path: &Path,
     display_name: &str,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let mut delay_secs = 4u64;
+    let mut had_retry = false;
     const MAX_ATTEMPTS: usize = 4;
     for attempt in 1..=MAX_ATTEMPTS {
         let (code, resp) =
             match upload_markdown_source_once(auth, notebook_name, file_path, display_name) {
                 Ok(res) => res,
                 Err(err) if attempt < MAX_ATTEMPTS => {
+                    had_retry = true;
                     eprintln!(
                         "  [retry {attempt}/{MAX_ATTEMPTS}] {display_name} transport error ({err}); retrying in {delay_secs}s..."
                     );
@@ -1972,17 +2171,18 @@ fn upload_markdown_source(
                 if let Some(Json::Object(src_obj)) = obj.get("source") {
                     let name = json_str(src_obj, "name");
                     if !name.is_empty() {
-                        return Ok(name);
+                        return Ok((name, had_retry));
                     }
                 }
                 let name = json_str(&obj, "name");
                 if !name.is_empty() {
-                    return Ok(name);
+                    return Ok((name, had_retry));
                 }
             }
             return Err(format!("UploadSource response missing source name: {resp}"));
         }
         if is_retryable_http_status(code) && attempt < MAX_ATTEMPTS {
+            had_retry = true;
             eprintln!(
                 "  [retry {attempt}/{MAX_ATTEMPTS}] {display_name} returned HTTP {code}; retrying in {delay_secs}s..."
             );
@@ -2497,6 +2697,7 @@ fn run() -> Result<(), String> {
 
     if cfg.upload_notebook {
         let auth = resolve_notebook_auth()?;
+        let is_new_notebook = cfg.notebook_id.is_none();
         let notebook_name = match cfg.notebook_id {
             Some(ref id) => normalize_notebook_name(id),
             None => {
@@ -2518,6 +2719,7 @@ fn run() -> Result<(), String> {
         let throttle = total_chunks >= 18;
         let upload_started = Instant::now();
         let mut uploaded: Vec<(String, String)> = Vec::with_capacity(total_chunks);
+        let mut retried_display_names: BTreeSet<String> = BTreeSet::new();
         for (idx, (path, display_name)) in produced_files.iter().enumerate() {
             if idx > 0 && throttle {
                 thread::sleep(Duration::from_millis(3_200));
@@ -2529,7 +2731,11 @@ fn run() -> Result<(), String> {
                 idx + 1,
                 display_name
             );
-            let src_name = upload_markdown_source(&auth, &notebook_name, path, display_name)?;
+            let (src_name, chunk_retried) =
+                upload_markdown_source(&auth, &notebook_name, path, display_name)?;
+            if chunk_retried {
+                retried_display_names.insert(display_name.clone());
+            }
             let pct = ((idx + 1) as f64 / total_chunks.max(1) as f64) * 100.0;
             eprintln!(
                 "  [uploaded {}/{total_chunks} ({pct:.0}%)] {} ({:.1}s, total {:.1}s)",
@@ -2539,6 +2745,18 @@ fn run() -> Result<(), String> {
                 upload_started.elapsed().as_secs_f64()
             );
             uploaded.push((src_name, display_name.clone()));
+        }
+
+        if should_prune_duplicates(is_new_notebook, &retried_display_names) {
+            eprintln!(
+                "Retry occurred for {} chunk(s) in new notebook; checking for duplicate/orphan sources...",
+                retried_display_names.len()
+            );
+            prune_duplicate_sources(&auth, &notebook_name, &uploaded, &retried_display_names);
+        } else if !retried_display_names.is_empty() {
+            eprintln!(
+                "  [prune skip] retry occurred on existing notebook {notebook_name}; skipping automatic deletion to preserve existing sources."
+            );
         }
 
         if cfg.wait_active {
@@ -2907,5 +3125,130 @@ mod tests {
         assert!(!is_retryable_http_status(401));
         assert!(!is_retryable_http_status(403));
         assert!(!is_retryable_http_status(404));
+    }
+
+    #[test]
+    fn url_query_encode_escapes_reserved_chars() {
+        assert_eq!(url_query_encode("abc-123_4.5~6"), "abc-123_4.5~6");
+        assert_eq!(url_query_encode("a+b/c=d&e f"), "a%2Bb%2Fc%3Dd%26e%20f");
+    }
+
+    #[test]
+    fn parse_sources_list_response_parses_sources_and_next_page_token() {
+        let raw = r#"{
+            "sources": [
+                {"name": "notebooks/n1/sources/s1", "displayName": "part01.md", "state": "ACTIVE"},
+                {"name": "notebooks/n1/sources/s2", "displayName": "part06.md", "state": "PROCESSING"},
+                {"displayName": "missing-name.md", "state": "ACTIVE"}
+            ],
+            "nextPageToken": "tok+1/2=="
+        }"#;
+        let (sources, next) = parse_sources_list_response(raw).expect("parse list");
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].name, "notebooks/n1/sources/s1");
+        assert_eq!(sources[0].display_name, "part01.md");
+        assert_eq!(sources[0].state, "ACTIVE");
+        assert_eq!(sources[1].name, "notebooks/n1/sources/s2");
+        assert_eq!(sources[1].display_name, "part06.md");
+        assert_eq!(sources[1].state, "PROCESSING");
+        assert_eq!(next.as_deref(), Some("tok+1/2=="));
+    }
+
+    #[test]
+    fn parse_sources_list_response_handles_empty_sources_and_no_token() {
+        let (sources, next) = parse_sources_list_response("{}").expect("parse empty");
+        assert!(sources.is_empty());
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn find_duplicate_sources_to_prune_removes_only_unkept_retried_names() {
+        let listed = vec![
+            ListedSource {
+                name: "notebooks/n1/sources/old1".to_string(),
+                display_name: "part01.md".to_string(),
+                state: "ACTIVE".to_string(),
+            },
+            ListedSource {
+                name: "notebooks/n1/sources/good1".to_string(),
+                display_name: "part01.md".to_string(),
+                state: "ACTIVE".to_string(),
+            },
+            ListedSource {
+                name: "notebooks/n1/sources/zombie6".to_string(),
+                display_name: "part06.md".to_string(),
+                state: "PROCESSING".to_string(),
+            },
+            ListedSource {
+                name: "notebooks/n1/sources/good6".to_string(),
+                display_name: "part06.md".to_string(),
+                state: "ACTIVE".to_string(),
+            },
+            ListedSource {
+                name: "notebooks/n1/sources/unrelated".to_string(),
+                display_name: "notes.md".to_string(),
+                state: "ACTIVE".to_string(),
+            },
+        ];
+        let keep: BTreeSet<String> = [
+            "notebooks/n1/sources/good1".to_string(),
+            "notebooks/n1/sources/good6".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        // Only part06.md retried; old1 (part01.md) must NOT be pruned.
+        let retried_names: BTreeSet<String> = ["part06.md".to_string()].into_iter().collect();
+
+        let dupes = find_duplicate_sources_to_prune(&listed, &keep, &retried_names);
+        assert_eq!(dupes.len(), 1);
+        assert_eq!(dupes[0].name, "notebooks/n1/sources/zombie6");
+        assert_eq!(dupes[0].display_name, "part06.md");
+    }
+
+    #[test]
+    fn should_prune_duplicates_requires_new_notebook_and_retried_chunk() {
+        let empty: BTreeSet<String> = BTreeSet::new();
+        let retried: BTreeSet<String> = ["part06.md".to_string()].into_iter().collect();
+        assert!(!should_prune_duplicates(true, &empty));
+        assert!(should_prune_duplicates(true, &retried));
+        assert!(!should_prune_duplicates(false, &retried));
+        assert!(!should_prune_duplicates(false, &empty));
+    }
+
+    #[test]
+    fn is_valid_source_name_for_notebook_rejects_traversal_and_cross_notebook() {
+        assert!(is_valid_source_name_for_notebook(
+            "notebooks/abc-123",
+            "notebooks/abc-123/sources/src_456.md"
+        ));
+        assert!(!is_valid_source_name_for_notebook(
+            "notebooks/abc-123",
+            "notebooks/other/sources/src_456"
+        ));
+        assert!(!is_valid_source_name_for_notebook(
+            "notebooks/abc-123",
+            "notebooks/abc-123/sources/../other"
+        ));
+        assert!(!is_valid_source_name_for_notebook(
+            "notebooks/abc-123",
+            "notebooks/abc-123/sources/a/b"
+        ));
+        assert!(!is_valid_source_name_for_notebook(
+            "notebooks/abc-123",
+            "notebooks/abc-123/sources/"
+        ));
+        assert!(!is_valid_source_name_for_notebook(
+            "notebooks/abc-123",
+            "notebooks/abc-123/sources/src?x=1"
+        ));
+    }
+
+    #[test]
+    fn truncate_error_body_respects_utf8_boundaries() {
+        assert_eq!(truncate_error_body("short error", 32), "short error");
+        let multi = "あいうえおかきくけこ"; // 30 bytes
+        let out = truncate_error_body(multi, 10);
+        assert!(out.starts_with("あいう..."));
+        assert!(out.contains("30 bytes total"));
     }
 }
