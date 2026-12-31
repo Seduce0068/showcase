@@ -145,6 +145,12 @@ curl -fsSL https://raw.githubusercontent.com/Seduce0068/showcase/master/repos.tx
 - 共通ワークフロー（`rust-gates.yml` / `secret-gates.yml` / `security-gates.yml` / `pr-harness-guard.yml` / `lint-gates.yml`）を提供しています（採用状況はリポジトリごとに異なります）。
 - 個人環境固有の設定・ドメイン・運用ログは公開リポジトリから分離しています。
 
+### アーカイブ生成時の取り扱い注意
+
+- `scripts/export_public_repos_md.rs` / `export-public-repos-archive` workflow は、公開リポジトリの内容を Markdown アーカイブへ再集約します。元リポジトリに既に混入している秘密・個人情報を検知/除去するものではないため、公開元リポジトリの衛生維持が前提です。
+- `--include-private`（および `--allow-private-repo` / `--allow-private-repos-file`）は private リポジトリを含める明示 opt-in です。`--upload-notebook` は生成した Markdown を Gemini Notebook API へ外部送信する opt-in で、`NOTEBOOK_ACCESS_TOKEN`（未指定時は gcloud ADC）を使用します。信頼できる環境・最小権限トークンでのみ実行してください。
+- GitHub トークンは private 取得時の認可に使われます（`GITHUB_TOKEN` / `gh auth token`）。スクリプトはトークンを argv に載せない実装ですが、CI secrets・実行ログ・生成物の取り扱いは別途管理してください。
+
 ## ライセンス
 
 [AGPL-3.0-or-later](./LICENSE)
