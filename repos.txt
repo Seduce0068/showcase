@@ -40,6 +40,10 @@ https://github.com/Seduce0068/linux-system-diagnostics.git
 https://github.com/Seduce0068/howdy-notifier.git
 https://github.com/Seduce0068/KubuntuStrageCleanRustscript.git
 
+# [windows] Windows システムユーティリティ
+https://github.com/Seduce0068/windows-auto-update-template.git
+https://github.com/Seduce0068/windows-system-diagnostics.git
+
 # [knowledge] 知識ベース・スクリプト・プロフィール
 https://github.com/Seduce0068/knowledge.git
 https://github.com/Seduce0068/userscript.git

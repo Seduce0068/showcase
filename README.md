@@ -66,6 +66,13 @@ Rust・Linux・AI エージェント開発に関する公開プロジェクト�
 | [howdy-notifier](https://github.com/Seduce0068/howdy-notifier) | Howdy 顔認証の通知ユーティリティ（Rust） |
 | [KubuntuStrageCleanRustscript](https://github.com/Seduce0068/KubuntuStrageCleanRustscript) | 巨大・不要ディレクトリを特定する Rust 製ストレージスキャンツール |
 
+### Windows システムユーティリティ
+
+| リポジトリ | 概要 |
+| --- | --- |
+| [windows-auto-update-template](https://github.com/Seduce0068/windows-auto-update-template) | Windows 向けユーザー／システム自動更新（依存ゼロ Rust）・タスクスケジューラ（`schtasks`）・fast-forward Git 同期テンプレート |
+| [windows-system-diagnostics](https://github.com/Seduce0068/windows-system-diagnostics) | Windows 向け依存ゼロ Rust システム・ネットワーク・DNS・時刻同期・サービス診断 CLI（`snapshot` / `diff` / `watch`） |
+
 ### 知識ベース・スクリプト・プロフィール
 
 | リポジトリ | 概要 |
